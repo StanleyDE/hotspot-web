@@ -32,9 +32,14 @@ for (const file of files) {
   const rel = path.relative(PUBLIC_DIR, file).replace(/\\/g, '/');
   const buf = await fs.readFile(file);
   const gz = zlib.gzipSync(buf, { level: 9 });
-  totalRaw += buf.length;
-  totalGzip += gz.length;
-  console.log(`${rel.padEnd(28)} ${String(buf.length).padStart(8)} ${String(gz.length).padStart(10)}`);
+  const isSocialImage = rel === 'og-preview.png';
+  if (!isSocialImage) {
+    totalRaw += buf.length;
+    totalGzip += gz.length;
+  }
+  console.log(`${rel.padEnd(28)} ${String(buf.length).padStart(8)} ${String(gz.length).padStart(10)}${isSocialImage ? '  (social preview, not loaded by app)' : ''}`);
+
+  if (/\.(png|jpg|jpeg|webp|ico)$/i.test(rel)) continue;
 
   // Check for external asset requests (CDN scripts/styles/fonts/imports)
   const text = buf.toString('utf-8');
