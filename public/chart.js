@@ -1,5 +1,5 @@
 import { el, svg, replace, fmt } from './lib/dom.js';
-import { buildTimeline, clockAt, budgetMs, mattersIn } from './lib/analysis.js';
+import { buildTimeline, layoutBuckets, clockAt, budgetMs, mattersIn } from './lib/analysis.js';
 
 const HEIGHT = 148;
 const PAD = { top: 20, right: 12, bottom: 22, left: 44 };
@@ -239,12 +239,6 @@ export function spikeChart(report, { selected, isDimmed, onSelect }) {
   return root;
 }
 
-function parseClockSec(hms) {
-  const m = String(hms || '').match(/^(\d{2}):(\d{2}):(\d{2})$/);
-  if (!m) return null;
-  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-}
-
 function fmtClockSec(sec) {
   const s = ((Math.round(sec) % 86400) + 86400) % 86400;
   const h = String(Math.floor(s / 3600)).padStart(2, '0');
@@ -255,43 +249,16 @@ function fmtClockSec(sec) {
 
 function timelineChart(report, { selected, isDimmed, onSelect }) {
   const budget = budgetMs(report);
-  const stepSec = Math.max(1, report.timelineBucketSeconds || 10);
   const pad = { top: 20, right: 38, bottom: 22, left: 44 };
   const plot = el('div', { className: 'chart-plot' });
   const tip = el('div', { className: 'tip', hidden: true });
 
-  // Unwrap HH:mm:ss monotonically across midnight.
-  let dayOffset = 0;
-  let prevClock = -1;
-  const buckets = report.timeline
-    .map((b) => {
-      const c = parseClockSec(b.at);
-      if (c === null) return null;
-      if (prevClock >= 0 && prevClock - c > 43200) dayOffset += 86400;
-      prevClock = c;
-      return { ...b, t: c + dayOffset };
-    })
-    .filter(Boolean);
-
-  if (buckets.length === 0) {
+  const layout = layoutBuckets(report);
+  if (!layout) {
     return el('section', { className: 'chart' }, el('p', { className: 'empty' }, 'No timeline data.'));
   }
-
-  const start = buckets[0].t;
-  const end = Math.max(buckets[buckets.length - 1].t, start + stepSec);
+  const { step: stepSec, buckets, spikes: spikeMarks, gaps, start, end } = layout;
   const span = Math.max(end - start, 1);
-
-  // Map spikes onto the same time axis for click-to-inspect.
-  const spikeMarks = report.spikes
-    .map((spike, index) => {
-      const c = parseClockSec(spike.at);
-      if (c === null) return null;
-      let t = c;
-      while (t < start - stepSec && t + 86400 <= end + stepSec) t += 86400;
-      if (t < start - stepSec || t > end + stepSec) return null;
-      return { index, spike, t };
-    })
-    .filter(Boolean);
 
   const hasGc = buckets.some((b) => b.gc > 0);
   const root = el(
@@ -326,7 +293,7 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
 
   function draw(width) {
     const inner = { w: width - pad.left - pad.right, h: HEIGHT - pad.top - pad.bottom };
-    const x = (t) => pad.left + ((t - start) / span) * inner.w;
+    const x = (at) => pad.left + ((at - start) / span) * inner.w;
     const yMs = (ms) => pad.top + inner.h - (Math.min(ms, topMs) / topMs) * inner.h;
     const yPl = (p) => pad.top + inner.h - (Math.min(p, maxPlayers) / maxPlayers) * inner.h;
 
@@ -344,15 +311,24 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
     grid.push(svg('text', { className: 'tick tick-players', x: width - pad.right + 6, y: yPl(0) + 4, 'text-anchor': 'start' }, '0p'));
 
     const tStep = niceStep(span, inner.w / 92, [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]);
-    const firstTick = Math.ceil(start / tStep) * tStep;
-    for (let t = firstTick; t <= end; t += tStep) {
-      const px = x(t);
-      if (px < pad.left + 14 || px > width - pad.right - 20) continue;
+    const labels = [];
+    for (const g of gaps) {
+      const px = x(g.x);
+      grid.push(svg('line', { className: 'grid', x1: px, x2: px, y1: pad.top, y2: HEIGHT - pad.bottom }));
+      if (labels.some((l) => Math.abs(l - px) < 64)) continue;
+      labels.push(px);
+      grid.push(svg('text', { className: 'tick', x: px, y: HEIGHT - 6, 'text-anchor': 'middle' }, `${g.seconds >= 3600 ? `${fmt(g.seconds / 3600)} h` : `${fmt(g.seconds / 60)} min`} gap`));
+    }
+    for (const b of buckets) {
+      const t = Math.ceil(b.t / tStep) * tStep;
+      const px = x(b.x + t - b.t);
+      if (t >= b.t + stepSec || px < pad.left + 14 || px > width - pad.right - 20 || labels.some((l) => Math.abs(l - px) < 56)) continue;
+      labels.push(px);
       const label = fmtClockSec(t);
       grid.push(svg('text', { className: 'tick', x: px, y: HEIGHT - 6, 'text-anchor': 'middle' }, tStep % 60 ? label : label.slice(0, 5)));
     }
 
-    points = buckets.map((b) => ({ ...b, px: x(b.t), pyAvg: yMs(b.avgMs), pyMax: yMs(b.maxMs), pyPl: yPl(b.players) }));
+    points = buckets.map((b) => ({ ...b, px: x(b.x + stepSec / 2), pyAvg: yMs(b.avgMs), pyMax: yMs(b.maxMs), pyPl: yPl(b.players) }));
 
     // Split paths on idle/restart gaps (> 2.5x bucket size). Isolated single buckets get a tiny segment so they render.
     const maxGap = stepSec * 2.5;
@@ -374,7 +350,7 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
       .map((p) => svg('path', { className: 'gc', d: `M${p.px.toFixed(1)} ${(p.pyMax - 8).toFixed(1)}l3.5 3.5l-3.5 3.5l-3.5 -3.5z` }));
 
     spikeDots = spikeMarks.map((s) => {
-      const px = Math.max(pad.left, Math.min(width - pad.right, x(s.t)));
+      const { px } = points[s.bucket];
       const py = yMs(s.spike.frameMs);
       const cls = ['tl-spike', s.index === selected ? 'selected' : '', isDimmed(s.spike) ? 'dim' : ''].filter(Boolean).join(' ');
       return { ...s, px, py, node: svg('circle', { className: cls, cx: px.toFixed(1), cy: py.toFixed(1), r: s.index === selected ? 5 : 3.5 }) };
@@ -406,11 +382,10 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
               const step = e.key === 'ArrowRight' ? 1 : -1;
               activate(active < 0 ? (step > 0 ? 0 : points.length - 1) : Math.min(points.length - 1, Math.max(0, active + step)));
             } else if ((e.key === 'Enter' || e.key === ' ') && active >= 0) {
-              const p = points[active];
-              const sp = spikeDots.find((s) => s.t >= p.t && s.t < p.t + stepSec);
-              if (sp) {
+              const worst = worstSpike(points[active]);
+              if (worst !== null) {
                 e.preventDefault();
-                onSelect(sp.index);
+                onSelect(worst);
               }
             }
           },
@@ -443,14 +418,20 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
     return dist <= 36 ? best : -1;
   }
 
+  function worstSpike(bucket) {
+    return bucket.spikeIndexes.reduce((best, i) => (best === null || report.spikes[i].frameMs > report.spikes[best].frameMs ? i : best), null);
+  }
+
   function nearestSpike(e) {
     const box = plot.getBoundingClientRect();
     const px = e.clientX - box.left;
+    const py = e.clientY - box.top;
     let best = null;
-    let dist = 18;
+    let dist = Infinity;
     for (const s of spikeDots) {
-      const d = Math.abs(s.px - px);
-      if (d < dist) {
+      // Two spikes of one bucket sit above each other, so the height picks between them.
+      const d = Math.hypot(s.px - px, s.py - py);
+      if (Math.abs(s.px - px) < 18 && d < dist) {
         best = s;
         dist = d;
       }
@@ -472,15 +453,15 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
       cursorLine.setAttribute('x1', p.px.toFixed(1));
       cursorLine.setAttribute('x2', p.px.toFixed(1));
     }
-    const nearSpike = spikeDots.find((s) => s.t >= p.t && s.t < p.t + stepSec);
-    plot.classList.toggle('hit', Boolean(nearSpike));
+    const nearSpike = p.spikeIndexes.length > 0;
+    plot.classList.toggle('hit', nearSpike);
     replace(
       tip,
       el('div', { className: 'tip-head' }, el('strong', null, p.at), el('span', null, `${fmt(p.players)} players`)),
       el('div', { className: 'tip-row' }, el('i', { className: 'key key-avg' }), el('strong', null, `${fmt(p.avgMs, 2)} ms`), el('span', null, 'avg frame')),
       el('div', { className: 'tip-row' }, el('i', { className: 'key key-max' }), el('strong', null, `${fmt(p.maxMs, 1)} ms`), el('span', null, 'max frame')),
       p.gc > 0 ? el('div', { className: 'tip-row' }, el('i', { className: 'key key-gc' }), el('strong', null, fmt(p.gc)), el('span', null, 'GC')) : null,
-      p.spikes > 0 ? el('div', { className: 'tip-row' }, el('span', null, `${fmt(p.spikes)} spike${p.spikes === 1 ? '' : 's'} in bucket${nearSpike ? ' — click marker to inspect' : ''}`)) : null
+      p.spikes > 0 ? el('div', { className: 'tip-row' }, el('span', null, `${fmt(p.spikes)} spike${p.spikes === 1 ? '' : 's'} in bucket${nearSpike ? ', click to inspect' : ''}`)) : null
     );
     const width = plot.clientWidth;
     const half = tip.offsetWidth / 2;
@@ -502,7 +483,7 @@ function timelineChart(report, { selected, isDimmed, onSelect }) {
     el(
       'p',
       { className: 'note' },
-      `${stepSec} s buckets (gaps are idle mode or restarts). Dashed line: ${fmt(budget, 1)} ms per tick.${spikeDots.length ? ' Click a spike dot to inspect it below.' : ''}`
+      `${stepSec} s buckets (gaps are idle mode or restarts, long ones are shortened). Dashed line: ${fmt(budget, 1)} ms per tick.${spikeMarks.length ? ' Click a spike dot to inspect it below.' : ''}`
     )
   );
   return root;

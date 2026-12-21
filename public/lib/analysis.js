@@ -43,6 +43,16 @@ const isTimed = (rows, key) => rows.some((row) => row[key] !== null);
 // Something that took a few microseconds was there, but it isn't why the frame was slow.
 export const mattersIn = (ms, frameMs) => ms >= Math.max(1, frameMs * 0.1);
 
+// The heaviest call in a spike, if it filled at least half of the time over a normal frame and the
+// other timed calls together took no longer. Something always tops the list, even when the game
+// itself held the frame up for seconds.
+export function spikeCulprit(spike) {
+  const lead = spike.top[0];
+  if (!lead || !(lead.ms > 0)) return null;
+  const excess = Math.max(spike.frameMs - (spike.budgetMs || 0), spike.frameMs * 0.2);
+  return lead.ms * 2 >= Math.max(excess, spike.measuredMs || 0) ? lead : null;
+}
+
 export function spikesWith(report, owner, what) {
   const hits = [];
   report.spikes.forEach((spike, index) => {
@@ -155,33 +165,105 @@ function secondsOfDay(text) {
   return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
 }
 
+function dayOf(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(text || '');
+  return m ? Date.UTC(m[1], m[2] - 1, m[3]) / 1000 : null;
+}
+
 const DAY = 86400;
 
-// Places every spike on a time axis in seconds before the report was written. Spikes only
-// carry a time of day, so older ones than a day are recovered from their newest-first order.
+// The clock of a server can be set back a little between two spikes.
+const CLOCK_SLACK = 2;
+
+// Seconds between each time and the end, for times sorted newest first. Hotspot up to 1.3.0 wrote
+// only the time of day, so in those reports the day has to come from the order.
+function agesBefore(end, times, sorted) {
+  const endClock = secondsOfDay(end);
+  const days = times.map(dayOf);
+  // Text without a report header has no date of its own, but only earlier days are written out.
+  const endDay = dayOf(end) ?? days.reduce((acc, day) => (day === null ? acc : Math.max(acc ?? 0, day + DAY)), null);
+  let oldest = 0;
+  return times.map((text, i) => {
+    const clock = secondsOfDay(text);
+    if (clock === null) return null;
+    let age;
+    if (days[i] !== null && endDay !== null) {
+      age = endDay - days[i] + endClock - clock;
+    } else {
+      age = (((endClock - clock) % DAY) + DAY) % DAY;
+      if (DAY - age <= CLOCK_SLACK) age = 0;
+      if (sorted && age < oldest - CLOCK_SLACK) age += Math.ceil((oldest - age) / DAY) * DAY;
+    }
+    oldest = Math.max(oldest, age);
+    return age;
+  });
+}
+
+// Reports that name their version also write the date of every time from another day.
+const daysFromOrder = (report) => report.format === 'text' && !report.hotspotVersion;
+
+// Places every spike on a time axis in seconds before the report was written.
 export function buildTimeline(report) {
   const items = [];
-  const written = secondsOfDay(report.generatedAt);
-  const newest = report.spikes.map((s) => secondsOfDay(s.at)).find((s) => s !== null) ?? null;
-  const end = written ?? newest;
+  const written = secondsOfDay(report.generatedAt) === null ? null : report.generatedAt;
+  const end = written ?? report.spikes.map((s) => s.at).find((at) => secondsOfDay(at) !== null) ?? null;
   if (end === null) return { items, start: 0, end: 0, clockEnd: null, windowKnown: false };
 
-  let previous = 0;
-  report.spikes.forEach((spike, index) => {
-    const at = secondsOfDay(spike.at);
-    if (at === null) return;
-    let age = (((end - at) % DAY) + DAY) % DAY;
-    // A spike in the same second as the report must not wrap to a full day.
-    if (DAY - age <= 2) age = 0;
-    if (report.format === 'text') while (age < previous) age += DAY;
-    previous = age;
-    items.push({ index, spike, t: 0 - age, ...spikeParts(spike) });
+  agesBefore(end, report.spikes.map((s) => s.at), daysFromOrder(report)).forEach((age, index) => {
+    const spike = report.spikes[index];
+    if (age !== null) items.push({ index, spike, t: 0 - age, ...spikeParts(spike) });
   });
 
   const oldest = items.reduce((acc, i) => Math.min(acc, i.t), 0);
   const windowKnown = written !== null && report.summary.seconds > 0;
   const start = Math.min(windowKnown ? -report.summary.seconds : oldest - 5, oldest);
-  return { items, start, end: windowKnown ? 0 : 5, clockEnd: end, windowKnown };
+  return { items, start, end: windowKnown ? 0 : 5, clockEnd: secondsOfDay(end), windowKnown };
+}
+
+// A server that idles overnight leaves hours between two buckets. Drawn to scale they would
+// squeeze the measured minutes into a few pixels, so long gaps shrink to a fixed share.
+const LONG_GAP = 120;
+const GAP_SHARE = 0.04;
+
+// Lays out the frame time buckets and the spikes inside them. `t` counts seconds from midnight of
+// the day the report was written, `x` is the same without the cut out part of long gaps.
+export function layoutBuckets(report) {
+  const step = Math.max(1, report.timelineBucketSeconds || 10);
+  const rows = report.timeline.filter((b) => secondsOfDay(b.at) !== null);
+  if (rows.length === 0) return null;
+
+  const end = secondsOfDay(report.generatedAt) === null ? rows[rows.length - 1].at : report.generatedAt;
+  const clockEnd = secondsOfDay(end);
+  const ages = agesBefore(end, rows.map((b) => b.at).reverse(), !report.hotspotVersion).reverse();
+  const gapWidth = Math.max(step, rows.length * step * GAP_SHARE);
+
+  const gaps = [];
+  let cut = 0;
+  let previousEnd = null;
+  const buckets = rows.map((b, i) => {
+    const t = clockEnd - ages[i];
+    const idle = previousEnd === null ? 0 : t - previousEnd;
+    if (idle > Math.max(LONG_GAP, gapWidth * 2)) {
+      gaps.push({ x: previousEnd - cut + gapWidth / 2, seconds: idle });
+      cut += idle - gapWidth;
+    }
+    previousEnd = t + step;
+    return { ...b, t, x: t - cut, spikeIndexes: [] };
+  });
+
+  const spikes = [];
+  agesBefore(end, report.spikes.map((s) => s.at), daysFromOrder(report)).forEach((age, index) => {
+    if (age === null) return;
+    const t = clockEnd - age;
+    // The clock is read once for the bucket and again for the spike, so it can be just past the edge.
+    // A bucket that counted no spikes shows that the time belongs to another day.
+    const bucket = buckets.findLastIndex((b) => b.spikes !== 0 && b.t <= t && t < b.t + step + 2);
+    if (bucket < 0) return;
+    buckets[bucket].spikeIndexes.push(index);
+    spikes.push({ index, bucket, spike: report.spikes[index] });
+  });
+
+  return { step, buckets, spikes, gaps, start: buckets[0].x, end: buckets[buckets.length - 1].x + step };
 }
 
 export function clockAt(timeline, t) {
