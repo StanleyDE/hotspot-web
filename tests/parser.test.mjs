@@ -254,3 +254,62 @@ test('parseTextReport parses Timeline 10 s buckets and keeps legacy reports work
   assert.equal(jsonTl.timeline.length, 1);
   assert.equal(jsonTl.timeline[0].gc, 1);
 });
+
+test('reads the Hotspot version and the network capture inside a report', () => {
+  const r = parseReport(
+    [
+      'Hotspot report, 2026-12-21 13:15:00',
+      'Hotspot 1.4.0',
+      'Game 15.0.0, LabAPI 2.0.0',
+      '',
+      'Running smoothly.',
+      '',
+      'Last network capture, started 13:10:05:',
+      'Outgoing traffic over 15 s, 40.0 KB/s in total:',
+      '     KB/s   sent/s  message (sent/s counts every player a message went to)',
+      '    39.42     1797 FpcPositionMessage',
+      '',
+      'Harmony patches:',
+      'Lab: 1 patches',
+      '    A.B (prefix)',
+    ].join('\n')
+  );
+  assert.equal(r.hotspotVersion, '1.4.0');
+  assert.equal(r.labApiVersion, '2.0.0');
+  assert.equal(r.network.startedAt, '13:10:05');
+  assert.equal(r.network.rows.length, 1);
+  assert.equal(r.patches.length, 1);
+});
+
+test('the summary does not repeat a wrong blame from older reports', () => {
+  const r = parseReport(
+    [
+      'Hotspot report, 2026-12-21 13:15:00',
+      'Stuttering: 1 slow frame since measuring started, the last at 13:14:50 (3559 ms). Mostly HotspotLab (LabPlugin.Parked).',
+      'Tick rate 60.0 of 60 (600 frames in the last minute)',
+      'Spikes, newest first:',
+      '13:14:50  3559 ms, 20 players',
+      '    0.6 ms  HotspotLab  LabPlugin.Parked',
+      "    3541.7 ms more than a normal frame that Hotspot didn't see (game, physics, network, patches, Unity components)",
+    ].join('\n')
+  );
+  const summary = buildDiscordSummary(r);
+  assert.match(summary, /Parked\)\. But most of that frame was time Hotspot didn't see\./);
+  assert.match(summary, /Worst spike: 3559 ms at 13:14:50 \(20 players\) -> no single call to blame/);
+});
+
+test('a server without a tick limit has no normal frame', () => {
+  const report = parseReport(`Measuring for 60 s. 5 players.
+Tick rate 200.0 of -1 (3600 frames in the last minute)
+
+Spikes, newest first:
+20:40:05  60 ms, 5 players
+    25.0 ms  PluginA  PluginA.Loop
+    2.0 ms  PluginB  PluginB.Loop
+    33.0 ms more than a normal frame that Hotspot didn't see (game, physics, network, patches, Unity components)`);
+  assert.equal(report.summary.tps, 200);
+  assert.equal(report.summary.targetFrameRate, null);
+  assert.equal(report.summary.framesFilled, 3600);
+  assert.equal(report.spikes[0].budgetMs, 0);
+  assert.equal(report.spikes[0].measuredMs, 27);
+});

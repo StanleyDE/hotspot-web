@@ -1,4 +1,4 @@
-import { parseReport, buildDiscordSummary } from './lib/parser.js';
+import { parseReport, buildDiscordSummary, reportTitle, OVERSTATED } from './lib/parser.js';
 import {
   buildTree,
   filterTree,
@@ -32,6 +32,7 @@ const SORTS = [
   ['errors', 'errors'],
 ];
 const REPORT_ID = /^[A-Za-z0-9_-]{6,32}$/;
+const SITE_TITLE = 'Hotspot report viewer for SCP:SL servers';
 
 const freshView = () => ({
   tab: 'breakdown',
@@ -60,6 +61,7 @@ const state = {
 };
 
 let toastTimer = null;
+let linkCount = 0;
 let resultsEl = null;
 
 function showToast(message) {
@@ -145,6 +147,7 @@ function navigate(path) {
   if (window.location.pathname !== path) window.history.pushState({}, '', path);
   state.route = parseRoute(path);
   state.error = null;
+  state.loading = null;
   if (state.route.view === 'viewer' && state.route.id && state.current?.id !== state.route.id) {
     openShared(state.route.id);
     return;
@@ -166,6 +169,7 @@ function openText(raw, label, extra = {}, view = freshView()) {
   state.tree = buildTree(report);
   state.view = view;
   state.error = null;
+  state.loading = null;
   state.pasteOpen = false;
   if (view.tab === 'breakdown' && state.tree.plugins.length === 0) {
     view.tab = ['spikes', 'entities', 'patches', 'threads', 'network'].find((tab) => tabCount(tab) > 0) || 'raw';
@@ -224,35 +228,158 @@ async function fetchShared(id) {
   return data;
 }
 
+// Whoever uploads a report gets a token that can delete it. A link can carry a wrong or cut off
+// one, so a new token is kept next to the others instead of replacing them.
+const TOKENS = 'hotspot:delete-tokens';
+let unsavedTokens = null; // with blocked storage they last as long as the page
+
+function readTokens() {
+  let all = unsavedTokens;
+  try {
+    all ??= JSON.parse(localStorage.getItem(TOKENS));
+  } catch {
+    all = null;
+  }
+  const now = new Date().toISOString();
+  return Object.fromEntries(Object.entries(all || {}).filter(([, t]) => Array.isArray(t?.tokens) && t.expiresAt > now));
+}
+
+function writeTokens(all) {
+  try {
+    localStorage.setItem(TOKENS, JSON.stringify(all));
+  } catch {
+    unsavedTokens = all;
+  }
+}
+
+const tokensFor = (id) => readTokens()[id]?.tokens ?? [];
+
+function saveToken(id, token, expiresAt) {
+  writeTokens({ ...readTokens(), [id]: { tokens: [token, ...tokensFor(id).filter((t) => t !== token)], expiresAt } });
+}
+
+function dropTokens(id, test = () => true) {
+  const all = readTokens();
+  const left = tokensFor(id).filter((t) => !test(t));
+  if (left.length > 0) all[id].tokens = left;
+  else delete all[id];
+  writeTokens(all);
+}
+
+async function deleteShared() {
+  const target = state.current;
+  const { id } = target;
+  if (!window.confirm('Delete this shared report? Its link stops working for everyone.')) return;
+  try {
+    let res = null;
+    for (const token of tokensFor(id)) {
+      res = await fetch(`/api/reports/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+      if (res.status !== 401 && res.status !== 403) break;
+      dropTokens(id, (t) => t === token);
+    }
+    if (!res) throw new Error('This report has already expired.');
+    if (!res.ok && res.status !== 404) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Deleting failed (${res.status}).`);
+    }
+  } catch (err) {
+    showToast(err.message || 'Deleting failed');
+    render();
+    return;
+  }
+  dropTokens(id);
+  Object.assign(target, { id: null, expiresAt: null, label: 'no longer shared' });
+  if (state.current === target && state.route.view === 'viewer') {
+    window.history.pushState({}, '', '/');
+    state.route = parseRoute('/');
+  }
+  showToast('Deleted. The link can keep working for a minute');
+  render();
+}
+
+// Id and hash of a link to a report on this site, null for any other text.
+function parseShareLink(text) {
+  let url;
+  try {
+    url = new URL(text.trim().replace(/^<(.*)>$/, '$1'));
+  } catch {
+    return null;
+  }
+  const { id } = parseRoute(url.pathname);
+  return url.origin === window.location.origin && id ? { id, hash: url.hash } : null;
+}
+
+function refuse(message) {
+  if (state.current) {
+    showToast(message);
+    return;
+  }
+  state.error = message;
+  render();
+}
+
+// A dead link must not cost the report that is open, so that one stays until the new one is here.
+async function openLink({ id, hash }) {
+  const mine = ++linkCount;
+  const { current, route } = state;
+  const outdated = () => mine !== linkCount || state.current !== current || state.route !== route;
+  showToast('Loading the report');
+  try {
+    const data = await fetchShared(id);
+    if (outdated()) return;
+    window.history.pushState({}, '', `/${id}`);
+    state.route = parseRoute(`/${id}`);
+    await showShared(data, hash);
+  } catch (err) {
+    if (!outdated()) refuse(err.message);
+  }
+}
+
 async function openShared(id) {
-  const params = hashParams();
+  const { hash } = window.location;
   state.loading = id;
   state.error = null;
   render();
   try {
     const data = await fetchShared(id);
-    if (state.route.id !== id) return;
-    state.loading = null;
-    const opened = openText(data.raw, `shared report ${data.id}`, { id: data.id, expiresAt: data.expiresAt }, readHash(params));
-    const other = params.get('with');
-    if (opened && other && REPORT_ID.test(other)) await openSharedOther(other, true);
+    if (state.loading === id) await showShared(data, hash);
   } catch (err) {
-    if (state.route.id !== id) return;
+    if (state.loading !== id) return;
     state.current = null;
     state.error = err.message;
     state.loading = null;
     render();
-  } finally {
-    if (state.loading === id) state.loading = null;
   }
 }
 
+// Keeps the token of a delete link. The hash is rewritten on every render, so it doesn't stay in
+// the address bar, where it would end up in copied links.
+function keepToken(data, hash) {
+  const token = new URLSearchParams(hash.slice(1)).get('delete');
+  if (token) saveToken(data.id, token, data.expiresAt);
+  return Boolean(token);
+}
+
+async function showShared(data, hash) {
+  const params = new URLSearchParams(hash.slice(1));
+  const canDelete = keepToken(data, hash);
+  if (!openText(data.raw, `shared report ${data.id}`, { id: data.id, expiresAt: data.expiresAt }, readHash(params))) return;
+  if (canDelete) showToast('Delete report takes it offline');
+  const other = params.get('with');
+  if (other && REPORT_ID.test(other)) await openSharedOther({ id: other, hash: '' }, true);
+}
+
 // A comparison link already says which side is which, someone may have swapped them on purpose.
-async function openSharedOther(id, keepSides = false) {
+async function openSharedOther({ id, hash }, keepSides = false) {
+  const { current } = state;
   try {
     const data = await fetchShared(id);
+    if (state.current !== current) return;
+    const canDelete = keepToken(data, hash);
     openOther(data.raw, `shared report ${data.id}`, { id: data.id, expiresAt: data.expiresAt }, keepSides);
+    if (canDelete) showToast('Open that report on its own to delete it');
   } catch (err) {
+    if (state.current !== current) return;
     state.otherError = err.message;
     render();
   }
@@ -267,6 +394,7 @@ async function upload(side) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Upload failed (${res.status}).`);
   Object.assign(side, { id: data.id, expiresAt: data.expiresAt, demo: null });
+  if (data.deleteToken) saveToken(data.id, data.deleteToken, data.expiresAt);
 }
 
 const comparing = () => state.view.tab === 'compare' && state.other !== null;
@@ -304,10 +432,18 @@ function readFile(file, open) {
 
 function acceptText(text, label) {
   const { current, view } = state;
+  const link = parseShareLink(text);
+  if (!link && /^<?https?:\/\/\S+$/.test(text.trim())) {
+    refuse(`Only links to reports on ${window.location.host} open here.`);
+    return;
+  }
   if (current && view.tab === 'compare') {
-    const id = /^https?:\/\/[^\s/]+\/([A-Za-z0-9_-]{6,32})(?:#\S*)?$/.exec(text.trim())?.[1];
-    if (id) openSharedOther(id);
+    if (link) openSharedOther(link);
     else openOther(text, label);
+    return;
+  }
+  if (link) {
+    openLink(link);
     return;
   }
   // `hotspot network` prints its table separately, so it can be added to an open report.
@@ -395,6 +531,7 @@ function renderHeader() {
     label,
     report.generatedAt,
     s.durationText ? `measured ${s.durationText}` : null,
+    report.hotspotVersion ? `Hotspot ${report.hotspotVersion}` : null,
     report.gameVersion ? `SL ${report.gameVersion}` : null,
     report.labApiVersion ? `LabAPI ${report.labApiVersion}` : null,
     s.eventHandlers !== null ? `${plural(s.eventHandlers, 'handler')}${s.timedMethods ? ` and ${plural(s.timedMethods, 'method')}` : ''} timed` : null,
@@ -407,12 +544,13 @@ function renderHeader() {
       'div',
       { className: 'report-title' },
       el('h1', { className: `level-${report.verdictLevel}` }, verdict ? verdict[1] : 'Partial report'),
-      el('p', null, verdict ? methodName(verdict[2]) : 'This text has no status section, so only some views have data.', verdictOverstates(report) ? el('span', { className: 'soft' }, " But most of that frame was time Hotspot didn't see.") : null)
+      el('p', null, verdict ? methodName(verdict[2]) : 'This text has no status section, so only some views have data.', verdictOverstates(report) ? el('span', { className: 'soft' }, ` ${OVERSTATED}`) : null)
     ),
     el(
       'div',
       { className: 'report-actions' },
       button('Open another', closeReport),
+      id && !comparing() && tokensFor(id).length > 0 ? button('Delete report', deleteShared, { title: 'Takes the shared report offline before it expires' }) : null,
       button('Copy summary', () => copyText(buildDiscordSummary(report), 'Summary copied')),
       id && (!comparing() || state.other.id)
         ? button('Copy link', () => copyText(window.location.href, 'Link copied'))
@@ -875,7 +1013,7 @@ function spikesResults() {
           'div',
           { className: 'spike-row', onClick: onRow(flip) },
           twist(key, open, `Details for the spike at ${spike.at}`),
-          el('span', { className: 'time' }, spike.at || `#${index + 1}`),
+          el('span', { className: 'time' }, spike.at.replace(/^\d{4}-/, '') || `#${index + 1}`),
           el('strong', { className: `num ${severity('frameMs', spike.frameMs)}` }, `${fmt(spike.frameMs)} ms`),
           el(
             'span',
@@ -987,11 +1125,11 @@ function renderThreads() {
 function renderNetwork() {
   if (!state.current.report.network?.rows.length) {
     return empty(
-      "Reports don't include network traffic. Run ",
+      'This report has no network capture. Run ',
       code('hotspot network 30'),
       ', wait, run ',
       code('hotspot network'),
-      ' again and paste its output here with Ctrl+V. It is added to this report.'
+      ' again and paste its output here with Ctrl+V. Hotspot versions after 1.3.0 also write the last capture into every report.'
     );
   }
   return [toolbar('Search message types'), results()];
@@ -1008,7 +1146,7 @@ function networkResults() {
       ['Message', { label: 'KB/s', num: true }, { label: 'sent/s', num: true, title: 'Counts every player a message went to' }],
       rows.map((r) => el('tr', null, barName((r.kbPerSec / top) * 100, r.message, 'code'), cell(fmt(r.kbPerSec, 2), 'strong'), cell(fmt(r.sentPerSec))))
     ),
-    el('p', { className: 'note' }, `${fmt(network.totalKbPerSec, 1)} KB/s outgoing over ${fmt(network.seconds)} s.`),
+    el('p', { className: 'note' }, `${fmt(network.totalKbPerSec, 1)} KB/s outgoing over ${fmt(network.seconds)} s${network.startedAt ? `, started ${network.startedAt}` : ''}.`),
   ];
 }
 
@@ -1212,7 +1350,7 @@ function renderLanding() {
       'div',
       { className: 'dropzone' },
       el('h1', null, 'Open a Hotspot report'),
-      el('p', { className: 'lead' }, 'Drop a report file anywhere on this page or paste console output with Ctrl+V.'),
+      el('p', { className: 'lead' }, 'Drop a report file anywhere on this page, or paste console output or a share link with Ctrl+V.'),
       loader(button('Demo report', () => openDemo('report')), button('Before and after demo', () => openDemo('compare'))),
       state.error ? el('p', { className: 'error', role: 'alert' }, state.error) : null
     ),
@@ -1285,11 +1423,17 @@ function renderDocs() {
   );
 }
 
+function pageTitle() {
+  if (state.route.view === 'docs') return `${DOCS_PAGES.find((p) => p.slug === state.route.slug).title} · Hotspot`;
+  return state.current && !state.loading ? reportTitle(state.current.report) : SITE_TITLE;
+}
+
 function render() {
   document.querySelectorAll('.nav-link[data-section]').forEach((link) => {
     if (link.getAttribute('data-section') === state.route.view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  document.title = pageTitle();
   const inSearch = document.activeElement?.id === 'search';
   if (state.route.view === 'docs') replace(appEl, renderDocs());
   else if (state.loading) replace(appEl, empty(`Loading report ${state.loading}`));
@@ -1304,7 +1448,8 @@ document.querySelectorAll('[data-nav]').forEach((link) => link.addEventListener(
 // renders, because rendering writes the hash.
 window.addEventListener('popstate', () => {
   state.route = parseRoute(window.location.pathname);
-  if (state.route.view === 'viewer' && state.route.id && state.current?.id !== state.route.id) {
+  state.loading = null;
+  if (state.route.view === 'viewer' && state.route.id && (state.current?.id !== state.route.id || hashParams().has('delete'))) {
     openShared(state.route.id);
     return;
   }

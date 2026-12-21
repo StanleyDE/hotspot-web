@@ -2,7 +2,15 @@
 // and structured `schema: 1` JSON payloads.
 // Zero dependencies, safe for browser and Cloudflare Worker runtimes.
 
+import { spikeCulprit, verdictOverstates } from './analysis.js';
+
 export const SCHEMA_VERSION = 1;
+
+// Times from an earlier day than the report carry their date.
+const CLOCK = '(?:\\d{4}-\\d{2}-\\d{2} )?\\d{2}:\\d{2}:\\d{2}';
+const SPIKE_LINE = new RegExp(`^(${CLOCK})\\s{2,}(\\d+(?:\\.\\d+)?)\\s*ms,\\s*(\\d+)\\s+players(.*)$`);
+const TIMELINE_ROW = new RegExp(`^(${CLOCK})\\s+(\\d+(?:\\.\\d+)?)\\s+(\\d+(?:\\.\\d+)?)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)$`);
+const COMMA_ROW = new RegExp(`^\\s*${CLOCK}\\s+\\d+,\\d`, 'm');
 
 function toNumber(value, fallback = 0) {
   const n = typeof value === 'number' ? value : Number(String(value).replace(',', '.'));
@@ -198,8 +206,14 @@ function finalizeReport(report) {
     }
   }
 
+  // -1 is a server without a tick limit. It has no normal frame to subtract from a spike.
+  const unlimited = report.summary.targetFrameRate !== null && report.summary.targetFrameRate <= 0;
+  if (unlimited) report.summary.targetFrameRate = null;
+
   for (const spike of report.spikes) {
-    if (spike.budgetMs === null || spike.budgetMs === undefined) {
+    if (unlimited) {
+      spike.budgetMs ??= 0;
+    } else if (spike.budgetMs === null || spike.budgetMs === undefined) {
       spike.budgetMs = report.summary.targetFrameRate
         ? Number((1000 / report.summary.targetFrameRate).toFixed(2))
         : 16.67;
@@ -240,7 +254,7 @@ function stripConsolePrefix(lines) {
 
 // The plugin formats numbers with the server's culture, so a German host writes 58,9.
 function normalizeDecimals(text) {
-  const usesComma = /^\s*(?:Tick rate|Frame time avg) \d+,\d/m.test(text) || /^\s*\d+,\d\d\s+\d+,\d\s+\d+,\d\s/m.test(text) || /^\s*\d+,\d\d? ms(?:\/s)?[, ]/m.test(text) || /^\s*\d{2}:\d{2}:\d{2}\s+\d+,\d/m.test(text);
+  const usesComma = /^\s*(?:Tick rate|Frame time avg) \d+,\d/m.test(text) || /^\s*\d+,\d\d\s+\d+,\d\s+\d+,\d\s/m.test(text) || /^\s*\d+,\d\d? ms(?:\/s)?[, ]/m.test(text) || COMMA_ROW.test(text);
   return usesComma ? text.replace(/(\d),(?=\d)/g, '$1.') : text;
 }
 
@@ -260,6 +274,7 @@ export function parseTextReport(rawText) {
   let currentPatchGroup = null;
   let entitySub = null;
   let currentCoroOwner = null;
+  let captureStarted = null;
   let recognizedSignals = 0;
 
   for (let i = 0; i < lines.length; i++) {
@@ -277,6 +292,11 @@ export function parseTextReport(rawText) {
     let m;
     if ((m = trimmed.match(/^Hotspot report,\s*(.+)$/))) {
       report.generatedAt = m[1].trim();
+      recognizedSignals++;
+      continue;
+    }
+    if ((m = trimmed.match(/^Hotspot (\d+(?:\.\d+)+)$/))) {
+      report.hotspotVersion = m[1];
       recognizedSignals++;
       continue;
     }
@@ -388,13 +408,20 @@ export function parseTextReport(rawText) {
       recognizedSignals++;
       continue;
     }
+    if ((m = trimmed.match(/^Last network capture, started (.+):$/))) {
+      captureStarted = m[1];
+      recognizedSignals++;
+      continue;
+    }
     if ((m = trimmed.match(/^Outgoing traffic over\s+(\d+(?:\.\d+)?)\s*s(?: \(still recording\))?,\s+(\d+(?:\.\d+)?)\s*KB\/s in total:$/))) {
       section = 'network';
       report.network = {
+        startedAt: captureStarted,
         seconds: toNumber(m[1]),
         totalKbPerSec: toNumber(m[2]),
         rows: [],
       };
+      captureStarted = null;
       recognizedSignals++;
       continue;
     }
@@ -415,7 +442,7 @@ export function parseTextReport(rawText) {
       recognizedSignals++;
       continue;
     }
-    if ((m = trimmed.match(/^Tick rate\s+(\d+(?:\.\d+)?)\s+of\s+(\d+)(?:\s+\((\d+)\s+frames in the last minute\))?$/))) {
+    if ((m = trimmed.match(/^Tick rate\s+(\d+(?:\.\d+)?)\s+of\s+(-?\d+)(?:\s+\((\d+)\s+frames in the last minute\))?$/))) {
       report.summary.tps = toNumber(m[1]);
       report.summary.targetFrameRate = Number(m[2]);
       if (m[3] !== undefined) report.summary.framesFilled = Number(m[3]);
@@ -492,8 +519,8 @@ export function parseTextReport(rawText) {
       }
     }
 
-    if (section === 'spikes' || /^\d{2}:\d{2}:\d{2}\s{2,}\d+(?:\.\d+)?\s*ms,\s*\d+\s+players/.test(trimmed)) {
-      const spikeHeader = line.match(/^(\d{2}:\d{2}:\d{2})\s{2,}(\d+(?:\.\d+)?)\s*ms,\s*(\d+)\s+players(.*)$/);
+    if (section === 'spikes' || SPIKE_LINE.test(trimmed)) {
+      const spikeHeader = line.match(SPIKE_LINE);
       if (spikeHeader) {
         section = 'spikes';
         const tail = spikeHeader[4] || '';
@@ -535,7 +562,7 @@ export function parseTextReport(rawText) {
     }
 
     if (section === 'timeline') {
-      if ((m = trimmed.match(/^(\d{2}:\d{2}:\d{2})\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+)\s+(\d+)\s+(\d+)$/))) {
+      if ((m = trimmed.match(TIMELINE_ROW))) {
         report.timeline.push({
           at: m[1],
           avgMs: toNumber(m[2]),
@@ -830,6 +857,7 @@ export function parseJsonReport(input) {
 
   if (data.network && typeof data.network === 'object' && Array.isArray(data.network.rows)) {
     report.network = {
+      startedAt: typeof data.network.startedAt === 'string' ? data.network.startedAt : null,
       seconds: toNumber(data.network.seconds),
       totalKbPerSec: toNumber(data.network.totalKbPerSec),
       rows: data.network.rows.filter(Boolean).map((r) => ({
@@ -860,6 +888,20 @@ export function parseReport(rawInput) {
   return parseTextReport(trimmed);
 }
 
+const VERDICT_LABEL = { smooth: 'Running smoothly', stuttering: 'Stuttering', lagging: 'Lagging' };
+
+// The browser tab and link previews both use this.
+export function reportTitle(report) {
+  const { tps, targetFrameRate, players } = report.summary;
+  const parts = [VERDICT_LABEL[report.verdictLevel] || 'Hotspot report'];
+  if (tps !== null) parts.push(`${tps.toFixed(1)}${targetFrameRate ? `/${targetFrameRate}` : ''} TPS`);
+  if (players !== null) parts.push(`${players} ${players === 1 ? 'player' : 'players'}`);
+  return parts.join(' · ');
+}
+
+// Reports up to 1.3.0 blame the heaviest call of the last spike, however little of it that was.
+export const OVERSTATED = "But most of that frame was time Hotspot didn't see.";
+
 export function buildDiscordSummary(report) {
   const lines = [];
   const header = [
@@ -871,7 +913,7 @@ export function buildDiscordSummary(report) {
     .join(' | ');
 
   lines.push(header);
-  if (report.verdict) lines.push(report.verdict);
+  if (report.verdict) lines.push(verdictOverstates(report) ? `${report.verdict} ${OVERSTATED}` : report.verdict);
 
   const s = report.summary;
   const stats = [];
@@ -916,7 +958,8 @@ export function buildDiscordSummary(report) {
 
   if (report.spikes.length > 0) {
     const worst = [...report.spikes].sort((a, b) => b.frameMs - a.frameMs)[0];
-    const culprit = worst.top[0] ? `${worst.top[0].owner} ${worst.top[0].what} (${worst.top[0].ms.toFixed(1)} ms)` : 'unmeasured';
+    const lead = spikeCulprit(worst);
+    const culprit = lead ? `${lead.owner} ${lead.what} (${lead.ms.toFixed(1)} ms)` : 'no single call to blame';
     lines.push('');
     lines.push(`Worst spike: ${Math.round(worst.frameMs)} ms at ${worst.at} (${worst.players} players${worst.gc ? ', GC' : ''}) -> ${culprit}`);
   }

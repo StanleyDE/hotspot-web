@@ -1,4 +1,5 @@
-import { parseReport } from '../public/lib/parser.js';
+import { parseReport, reportTitle } from '../public/lib/parser.js';
+import { spikeCulprit } from '../public/lib/analysis.js';
 
 const DEFAULT_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const DEFAULT_MAX_BYTES = 512 * 1024; // 512 KB
@@ -6,6 +7,7 @@ const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const RATE_LIMIT_MAX_REQUESTS = 20;
 const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ID_LENGTH = 8;
+const DELETE_TOKEN_LENGTH = 32;
 const ID_REGEX = /^[A-Za-z0-9_-]{6,32}$/;
 
 export const CSP_HEADER = [
@@ -27,18 +29,21 @@ const BASE_SECURITY_HEADERS = {
   'Content-Security-Policy': CSP_HEADER,
 };
 
+// Whoever has a link may read the report, but it shouldn't turn up in a search.
+const NO_INDEX = { 'X-Robots-Tag': 'noindex' };
+
 // In-memory fallback for local development and tests when KV is not bound.
 const memoryStore = new Map();
 const rateLimitBuckets = new Map();
 
-function generateId() {
-  const bytes = new Uint8Array(ID_LENGTH);
-  crypto.getRandomValues(bytes);
-  let id = '';
-  for (let i = 0; i < ID_LENGTH; i++) {
-    id += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
-  }
-  return id;
+function randomString(length) {
+  const bytes = crypto.getRandomValues(new Uint8Array(length));
+  return Array.from(bytes, (b) => ID_ALPHABET[b % ID_ALPHABET.length]).join('');
+}
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function jsonResponse(body, status = 200, extraHeaders = {}) {
@@ -47,15 +52,16 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...NO_INDEX,
       ...BASE_SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
 }
 
-function applySecurityHeaders(response) {
+function applySecurityHeaders(response, extraHeaders = {}) {
   const headers = new Headers(response.headers);
-  for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) {
+  for (const [k, v] of Object.entries({ ...BASE_SECURITY_HEADERS, ...extraHeaders })) {
     headers.set(k, v);
   }
   return new Response(response.body, {
@@ -65,8 +71,17 @@ function applySecurityHeaders(response) {
   });
 }
 
-function checkRateLimit(ip, nowMs = Date.now(), limit = RATE_LIMIT_MAX_REQUESTS) {
-  const key = ip || 'unknown';
+// One IPv6 connection usually comes with a whole /64, so counting single addresses would limit nobody.
+function clientKey(ip) {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.toLowerCase().split('::').map((part) => part.split(':').filter(Boolean));
+  const zeros = tail ? Array(Math.max(0, 8 - head.length - tail.length)).fill('0') : [];
+  return [...head, ...zeros, ...(tail || [])].slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':');
+}
+
+// This map lives in one isolate, and Cloudflare runs many. UPLOAD_LIMITER counts for the whole
+// location, but only over a minute, so both are checked.
+function checkRateLimit(key, nowMs = Date.now(), limit = RATE_LIMIT_MAX_REQUESTS) {
   let bucket = rateLimitBuckets.get(key);
   if (!bucket || nowMs >= bucket.resetAt) {
     bucket = { count: 0, resetAt: nowMs + RATE_LIMIT_WINDOW_MS };
@@ -111,6 +126,23 @@ async function storeGet(env, id) {
   return JSON.parse(entry.payload);
 }
 
+async function storeDelete(env, id) {
+  if (env && env.REPORTS && typeof env.REPORTS.delete === 'function') {
+    await env.REPORTS.delete(`report:${id}`);
+    return;
+  }
+  memoryStore.delete(id);
+}
+
+// The in-memory limit still counts if this one is missing or fails, so an upload goes through then.
+async function overSharedLimit(env, key) {
+  try {
+    return env?.UPLOAD_LIMITER ? !(await env.UPLOAD_LIMITER.limit({ key })).success : false;
+  } catch {
+    return false;
+  }
+}
+
 async function handleCreateReport(request, env) {
   const maxBytes = Number(env?.MAX_REPORT_BYTES) || DEFAULT_MAX_BYTES;
   const ttlSeconds = Number(env?.REPORT_TTL_SECONDS) || DEFAULT_TTL_SECONDS;
@@ -121,7 +153,11 @@ async function handleCreateReport(request, env) {
     request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
     'local';
 
-  const rate = checkRateLimit(clientIp, Date.now(), rateLimitMax);
+  const key = clientKey(clientIp);
+  let rate = checkRateLimit(key, Date.now(), rateLimitMax);
+  if (rate.allowed && (await overSharedLimit(env, key))) {
+    rate = { allowed: false, retryAfter: 60 };
+  }
   if (!rate.allowed) {
     return jsonResponse(
       { error: 'Rate limit exceeded. Try again later.' },
@@ -160,7 +196,8 @@ async function handleCreateReport(request, env) {
     return jsonResponse({ error: err.message || 'Invalid Hotspot report.' }, 400);
   }
 
-  const id = generateId();
+  const id = randomString(ID_LENGTH);
+  const deleteToken = randomString(DELETE_TOKEN_LENGTH);
   const createdAt = new Date().toISOString();
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
@@ -174,6 +211,7 @@ async function handleCreateReport(request, env) {
       createdAt,
       expiresAt,
       bytes: buffer.byteLength,
+      deleteHash: await sha256(deleteToken),
     },
     ttlSeconds
   );
@@ -183,6 +221,9 @@ async function handleCreateReport(request, env) {
     {
       id,
       url: `${origin}/${id}`,
+      // Behind the #, so the token never reaches a server log or a link preview.
+      deleteUrl: `${origin}/${id}#delete=${deleteToken}`,
+      deleteToken,
       expiresAt,
       format: parsed.format,
       bytes: buffer.byteLength,
@@ -209,16 +250,31 @@ async function handleGetReport(id, env) {
       expiresAt: record.expiresAt,
       bytes: record.bytes,
     },
-    200,
-    { 'Cache-Control': 'public, max-age=300, immutable' }
+    200
   );
 }
 
-const VERDICT_META = {
-  smooth: { label: 'Running smoothly', color: '#3fb950' },
-  stuttering: { label: 'Stuttering', color: '#ffb347' },
-  lagging: { label: 'Lagging', color: '#ff5a4e' },
-};
+async function handleDeleteReport(request, id, env) {
+  if (!ID_REGEX.test(id)) {
+    return jsonResponse({ error: 'Invalid report ID.' }, 400);
+  }
+  const token = /^Bearer (\S+)$/.exec(request.headers.get('Authorization') || '')?.[1];
+  if (!token) {
+    return jsonResponse({ error: 'Deleting a report needs its delete link.' }, 401, { 'WWW-Authenticate': 'Bearer' });
+  }
+  const record = await storeGet(env, id);
+  if (!record) {
+    return jsonResponse({ error: 'Report not found or expired.' }, 404);
+  }
+  // Reports from before delete links have no hash and can only expire.
+  if (!record.deleteHash || record.deleteHash !== (await sha256(token))) {
+    return jsonResponse({ error: 'This delete link does not belong to this report.' }, 403);
+  }
+  await storeDelete(env, id);
+  return jsonResponse({ deleted: id });
+}
+
+const VERDICT_COLOR = { smooth: '#3fb950', stuttering: '#ffb347', lagging: '#ff5a4e' };
 
 function escapeHtml(value) {
   return String(value)
@@ -236,29 +292,14 @@ function cleanMetaText(value, maxLen = 240) {
 }
 
 function buildReportMeta(report, pageUrl) {
-  const verdictInfo = VERDICT_META[report.verdictLevel] || {
-    label: 'Hotspot report',
-    color: '#ff5a4e',
-  };
   const s = report.summary || {};
-
-  const titleParts = [verdictInfo.label];
-  if (s.tps !== null && s.tps !== undefined && Number.isFinite(s.tps)) {
-    const tpsText = s.targetFrameRate
-      ? `${s.tps.toFixed(1)}/${s.targetFrameRate} TPS`
-      : `${s.tps.toFixed(1)} TPS`;
-    titleParts.push(tpsText);
-  }
-  if (s.players !== null && s.players !== undefined && Number.isFinite(s.players)) {
-    titleParts.push(`${s.players} ${s.players === 1 ? 'player' : 'players'}`);
-  }
-  const title = cleanMetaText(titleParts.join(' · '), 120);
+  const title = cleanMetaText(reportTitle(report), 120);
 
   const descParts = [];
   if (Array.isArray(report.spikes) && report.spikes.length > 0) {
     const worst = [...report.spikes].sort((a, b) => b.frameMs - a.frameMs)[0];
-    const culprit = worst.top && worst.top[0] && worst.top[0].owner ? ` (${worst.top[0].owner})` : '';
-    descParts.push(`Worst spike ${Math.round(worst.frameMs)} ms${culprit}`);
+    const cause = spikeCulprit(worst)?.owner ?? (worst.gc ? 'garbage collection ran' : null);
+    descParts.push(`Worst spike ${Math.round(worst.frameMs)} ms${cause ? ` (${cause})` : ''}`);
   } else if (s.worstMs !== null && s.worstMs !== undefined && Number.isFinite(s.worstMs)) {
     descParts.push(`Worst frame ${Math.round(s.worstMs)} ms`);
   }
@@ -282,7 +323,7 @@ function buildReportMeta(report, pageUrl) {
   return {
     title,
     description: cleanMetaText(descParts.join(' · '), 240),
-    themeColor: verdictInfo.color,
+    themeColor: VERDICT_COLOR[report.verdictLevel] || '#ff5a4e',
     url: pageUrl,
   };
 }
@@ -329,7 +370,7 @@ async function handleReportPage(request, env, url, id) {
   const record = await storeGet(env, id);
   if (!record || typeof record.raw !== 'string') {
     const fallback = await env.ASSETS.fetch(request);
-    return applySecurityHeaders(fallback);
+    return applySecurityHeaders(fallback, NO_INDEX);
   }
 
   let parsed;
@@ -337,7 +378,7 @@ async function handleReportPage(request, env, url, id) {
     parsed = parseReport(record.raw);
   } catch {
     const fallback = await env.ASSETS.fetch(request);
-    return applySecurityHeaders(fallback);
+    return applySecurityHeaders(fallback, NO_INDEX);
   }
 
   const indexReq = new Request(new URL('/', url.origin), {
@@ -358,7 +399,7 @@ async function handleReportPage(request, env, url, id) {
   headers.set('Cache-Control', 'no-store');
   headers.delete('Content-Length');
   headers.delete('ETag');
-  for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) {
+  for (const [k, v] of Object.entries({ ...BASE_SECURITY_HEADERS, ...NO_INDEX })) {
     headers.set(k, v);
   }
 
@@ -385,11 +426,10 @@ export default {
     }
 
     if (pathname.startsWith('/api/reports/')) {
-      if (request.method !== 'GET') {
-        return jsonResponse({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
-      }
       const id = pathname.slice('/api/reports/'.length);
-      return handleGetReport(id, env);
+      if (request.method === 'GET') return handleGetReport(id, env);
+      if (request.method === 'DELETE') return handleDeleteReport(request, id, env);
+      return jsonResponse({ error: 'Method not allowed.' }, 405, { Allow: 'GET, DELETE' });
     }
 
     if (pathname.startsWith('/api/')) {

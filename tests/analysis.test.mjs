@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { parseReport, parseTextReport } from '../public/lib/parser.js';
-import { buildTree, filterTree, buildTimeline, clockAt, spikeParts, diffReports, delta, kindOf, verdictOverstates, methodSnippet, spikeSnippet, TOP_LIMIT } from '../public/lib/analysis.js';
+import { buildTree, filterTree, buildTimeline, layoutBuckets, spikeCulprit, clockAt, spikeParts, diffReports, delta, kindOf, verdictOverstates, methodSnippet, spikeSnippet, TOP_LIMIT } from '../public/lib/analysis.js';
 import { DEMO_REPORT_TEXT } from '../public/demo-report.js';
 import { DEMO_BEFORE_TEXT, DEMO_AFTER_TEXT } from '../public/demo-compare.js';
 
@@ -137,9 +137,9 @@ test('timeline places spikes in the measured window, across midnight and days', 
   assert.equal(clockAt(t, -31), '02:44:00');
 
   const night = parseReport(
-    'Hotspot report, 2026-12-21 00:00:10\nMeasuring for 30 h 0 min. 1 players.\nSpikes, newest first:\n00:00:05  60 ms, 1 players\n23:59:55  60 ms, 1 players\n23:59:56  60 ms, 1 players'
+    'Hotspot report, 2026-12-21 00:00:10\nMeasuring for 30 h 0 min. 1 players.\nSpikes, newest first:\n00:00:05  60 ms, 1 players\n23:59:55  60 ms, 1 players\n23:59:58  60 ms, 1 players'
   );
-  assert.deepEqual(buildTimeline(night).items.map((i) => i.t), [-5, -15, -14 - 86400]);
+  assert.deepEqual(buildTimeline(night).items.map((i) => i.t), [-5, -15, -12 - 86400]);
 
   const bare = parseReport('Spikes, newest first:\n20:00:30  60 ms, 1 players\n20:00:00  60 ms, 1 players');
   assert.equal(buildTimeline(bare).windowKnown, false);
@@ -247,4 +247,73 @@ test('damaged JSON reports do not break the viewer', () => {
   assert.equal(tree.plugins[0].calls, 0);
   assert.doesNotThrow(() => diffReports(r, before));
   assert.equal(buildTimeline(r).items.length, 0);
+});
+
+const buckets = (...times) => ['Timeline (10 s buckets, oldest first):', 'time      avg ms   max ms  players  gc  spikes', ...times.map((t) => `${t}   16.70     60.0        5   0       1`)];
+const spikes = (...times) => ['Spikes, newest first:', ...times.map((t) => `${t}  60 ms, 1 players`)];
+const reportOf = (written, ...lines) => parseReport([`Hotspot report, ${written}`, 'Measuring for 30 h 0 min. 1 players.', ...lines.flat()].join('\n'));
+
+test('buckets before and after an idle night both stay visible', () => {
+  const night = layoutBuckets(reportOf('2026-12-21 14:00:25', buckets('22:58:00', '22:58:10', '14:00:00', '14:00:10', '14:00:20')));
+  assert.deepEqual(night.buckets.map((b) => b.t), [-3720, -3710, 50400, 50410, 50420]);
+  assert.equal(night.gaps.length, 1);
+  assert.equal(night.gaps[0].seconds, 50400 + 3700);
+  assert.ok(night.end - night.start <= 5 * 10 + 10, `gap is cut out: ${night.end - night.start}`);
+  assert.ok(night.buckets.every((b, i, all) => i === 0 || b.x > all[i - 1].x), 'still in order');
+
+  const midnight = layoutBuckets(reportOf('2026-12-21 00:00:12', buckets('23:59:50', '00:00:00', '00:00:10')));
+  assert.deepEqual(midnight.buckets.map((b) => b.x), [-10, 0, 10]);
+  assert.equal(midnight.gaps.length, 0);
+});
+
+test('spikes from another day stay out of the buckets of today', () => {
+  // The second spike has a time inside the timeline, but the one before it in the list is older.
+  const old = layoutBuckets(reportOf('2026-12-21 15:46:00', spikes('15:45:32', '15:45:01', '15:45:33'), buckets('15:45:00', '15:45:10', '15:45:20', '15:45:30')));
+  assert.deepEqual(old.spikes.map((s) => [s.index, s.bucket]), [[0, 3], [1, 0]]);
+
+  const dated = reportOf('2026-12-21 15:46:00', spikes('15:45:32', '2026-12-20 15:45:05'), buckets('2026-12-20 15:44:50', '2026-12-21 15:45:30'));
+  assert.deepEqual(dated.timeline.map((b) => b.at), ['2026-12-20 15:44:50', '2026-12-21 15:45:30']);
+  const layout = layoutBuckets(dated);
+  assert.equal(layout.buckets[1].t - layout.buckets[0].t, 86440);
+  assert.deepEqual(layout.spikes.map((s) => [s.index, s.bucket]), [[0, 1]], 'yesterday after the first bucket has no place');
+  assert.deepEqual(buildTimeline(dated).items.map((i) => i.t), [-28, -86455]);
+
+  // Reports up to 1.3.0 can't say that their newest spike is from yesterday, but its bucket counted none.
+  const quiet = buckets('15:45:00', '15:45:10').map((line) => line.replace(/1$/, '0'));
+  assert.deepEqual(layoutBuckets(reportOf('2026-12-21 15:46:00', spikes('15:45:05'), quiet)).spikes, []);
+});
+
+test('a clock that was set back a second does not move spikes to another day', () => {
+  const times = ['15:45:35', '15:45:33', '15:45:34', '15:45:25', '15:45:12'];
+  assert.deepEqual(buildTimeline(reportOf('2026-12-21 15:46:00', spikes(...times))).items.map((i) => i.t), [-25, -27, -26, -35, -48]);
+});
+
+test('undated times in a report that names its version are from its own day', () => {
+  const report = reportOf('2026-12-21 15:46:00', 'Hotspot 1.4.0', spikes('15:45:00', '15:45:40'));
+  assert.deepEqual(buildTimeline(report).items.map((i) => i.t), [-60, -20]);
+});
+
+test('pasted spikes without a report header use the dates they have', () => {
+  const pasted = parseReport(spikes('15:45:32', '2026-12-18 15:45:01').join('\n'));
+  const [today, old] = buildTimeline(pasted).items;
+  assert.equal(today.t - old.t, 86400 + 31, 'the day of the first is unknown, it is at least one later');
+});
+
+test('a date far in the past does not stall the timeline', () => {
+  const started = performance.now();
+  const many = Array.from({ length: 5000 }, () => '00:00:02');
+  const { items } = buildTimeline(reportOf('2026-12-21 15:46:00', spikes('0100-01-01 00:00:01', ...many)));
+  assert.ok(performance.now() - started < 1000);
+  assert.ok(items[1].t < items[0].t, 'what comes later in the list is older');
+});
+
+test('a spike is blamed on a call only if that call filled most of it', () => {
+  const spike = (frameMs, ms, measuredMs = ms) => ({ frameMs, budgetMs: 16.7, measuredMs, top: [{ ms, owner: 'A', what: 'A.B' }] });
+  assert.equal(spikeCulprit(spike(98, 80)).owner, 'A');
+  assert.equal(spikeCulprit(spike(100, 41.7)).owner, 'A');
+  assert.equal(spikeCulprit(spike(100, 41.6)), null);
+  assert.equal(spikeCulprit(spike(50, 17, 49.5)), null, 'one of three equal calls');
+  assert.equal(spikeCulprit(spike(3559, 0.6)), null);
+  assert.equal(spikeCulprit(spike(12, 0.1)), null);
+  assert.equal(spikeCulprit({ frameMs: 98, budgetMs: 16.7, top: [] }), null);
 });

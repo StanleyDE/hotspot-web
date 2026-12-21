@@ -161,7 +161,7 @@ test('a second report on Compare becomes the older side', () => {
 test('a network capture from the console is added to the open report', () => {
   open(fixture('lab-before.txt'));
   page.key('6');
-  assert.match(app.textContent, /Reports don't include network traffic/);
+  assert.match(app.textContent, /This report has no network capture/);
   page.paste(fixture('console-network.txt'));
   assert.match(app.textContent, /FpcPositionMessage/);
   page.key('1');
@@ -208,4 +208,189 @@ test('sharing a swapped comparison uploads both reports and the link keeps the o
   page.setHash('#tab=compare&with=shared01');
   await settle();
   assert.match(app.byClass('sides')[0].textContent, /Before.*02:45:08.*After.*02:44:31/);
+});
+
+const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+
+// `tokens` holds the token that may delete a report, `slow` the ids that take longer to load.
+function fakeApi(reports, { tokens = {}, slow = [] } = {}) {
+  const calls = [];
+  globalThis.fetch = async (url, { method = 'GET', headers = {}, body } = {}) => {
+    const reply = (status, data) => ({ ok: status < 400, status, json: async () => data });
+    const expiresAt = '2999-01-01T00:00:00Z';
+    if (method === 'POST') {
+      reports.uploaded1 = body;
+      tokens.uploaded1 = 'fresh';
+      return reply(201, { id: 'uploaded1', expiresAt, deleteToken: 'fresh' });
+    }
+    const id = url.split('/').pop();
+    calls.push({ method, id, auth: headers.Authorization });
+    if (slow.includes(id)) await settle(30);
+    if (!reports[id]) return reply(404, { error: 'Report not found or expired.' });
+    if (method === 'DELETE') {
+      if (headers.Authorization !== `Bearer ${tokens[id]}`) return reply(403, { error: 'Wrong delete token.' });
+      delete reports[id];
+    }
+    return reply(200, { id, raw: reports[id], expiresAt });
+  };
+  return calls;
+}
+
+const link = (rest) => `https://hotspot.enzoku.com/${rest}`;
+const closeAny = () => button('Open another')?.click();
+
+test('a share link pasted on the start page opens that report and view', async () => {
+  fakeApi({ pasted001: DEMO_REPORT_TEXT });
+  if (button('Open another')) button('Open another').click();
+  page.paste('https://hotspot.enzoku.com/pasted001#tab=spikes&spike=4');
+  await settle();
+  assert.equal(location.pathname, '/pasted001');
+  assert.match(app.byClass('spike-body')[0].textContent, /126\.4 ms/);
+
+  button('Open another').click();
+  page.paste('https://hotspot.enzoku.com/missing01');
+  await settle();
+  assert.match(app.textContent, /Report not found or expired/);
+});
+
+test('the tab title follows what is open', () => {
+  open(DEMO_REPORT_TEXT);
+  assert.equal(document.title, 'Stuttering · 58.9/60 TPS · 24 players');
+  button('Open another').click();
+  assert.equal(document.title, 'Hotspot report viewer for SCP:SL servers');
+});
+
+test('a pasted link that does not load keeps the open report', async () => {
+  fakeApi({});
+  open(DEMO_REPORT_TEXT);
+  page.paste(link('missing01'));
+  await settle();
+  assert.match(app.textContent, /58\.9/);
+  assert.equal(location.pathname, '/');
+  assert.match(page.toast.textContent, /not found or expired/);
+
+  page.paste('https://pastebin.com/AbCd1234');
+  await settle();
+  assert.match(app.textContent, /58\.9/);
+  assert.match(page.toast.textContent, /Only links to reports on hotspot\.enzoku\.com/);
+});
+
+test('a report opened while a pasted link loads stays open', async () => {
+  fakeApi({ slow00002: DEMO_REPORT_TEXT }, { slow: ['slow00002'] });
+  closeAny();
+  page.paste(link('slow00002'));
+  page.paste(fixture('lab-after.txt'));
+  await settle(60);
+  assert.match(app.textContent, /02:45:08/);
+  assert.equal(location.pathname, '/');
+});
+
+test('leaving while a report loads does not leave the page on "Loading"', async () => {
+  fakeApi({ slow00001: DEMO_REPORT_TEXT }, { slow: ['slow00001'] });
+  closeAny();
+  location.href = link('slow00001');
+  page.setHash('');
+  assert.match(app.textContent, /Loading report slow00001/);
+  location.href = link('');
+  page.setHash('');
+  assert.doesNotMatch(app.textContent, /Loading/);
+  await settle(60);
+  assert.equal(button('Open another'), undefined, 'the late answer is ignored');
+
+  location.href = link('slow00001');
+  page.setHash('');
+  page.paste(fixture('lab-after.txt'));
+  assert.match(app.textContent, /02:45:08/);
+  await settle(60);
+  assert.match(app.textContent, /02:45:08/);
+  assert.equal(location.pathname, '/');
+});
+
+test('a delete link shows the button, leaves the address bar and deletes with its token', async () => {
+  const calls = fakeApi({ mine00001: DEMO_REPORT_TEXT, other0001: DEMO_REPORT_TEXT }, { tokens: { mine00001: 's3cret' } });
+  closeAny();
+  page.paste(link('other0001'));
+  await settle();
+  assert.equal(button('Delete report'), undefined, 'readers of a link cannot delete');
+
+  page.paste(link('mine00001#delete=s3cret'));
+  await settle();
+  assert.ok(button('Delete report'), 'right after opening the link');
+  assert.doesNotMatch(location.href, /s3cret/);
+  closeAny();
+  page.paste(link('mine00001'));
+  await settle();
+  assert.ok(button('Delete report'), 'the browser remembers the token');
+
+  window.confirm = () => false;
+  button('Delete report').click();
+  await settle();
+  assert.equal(calls.at(-1).method, 'GET', 'nothing happens without a yes');
+  window.confirm = () => true;
+
+  button('Delete report').click();
+  await settle();
+  assert.deepEqual(calls.at(-1), { method: 'DELETE', id: 'mine00001', auth: 'Bearer s3cret' });
+  assert.equal(location.pathname, '/');
+  assert.ok(button('Share link'), 'the report itself stays open');
+  assert.equal(button('Delete report'), undefined);
+  assert.doesNotMatch(localStorage.getItem('hotspot:delete-tokens'), /mine00001/);
+});
+
+test('a wrong delete token neither replaces a good one nor sticks', async () => {
+  const reports = { twice0001: DEMO_REPORT_TEXT };
+  const calls = fakeApi(reports, { tokens: { twice0001: 'good' } });
+  closeAny();
+  for (const token of ['good', 'junk']) {
+    page.paste(link(`twice0001#delete=${token}`));
+    await settle();
+  }
+  button('Delete report').click();
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === 'DELETE').map((c) => c.auth), ['Bearer junk', 'Bearer good']);
+  assert.equal(reports.twice0001, undefined);
+
+  reports.twice0002 = DEMO_REPORT_TEXT;
+  page.paste(link('twice0002#delete=junk'));
+  await settle();
+  button('Delete report').click();
+  await settle();
+  assert.match(page.toast.textContent, /Wrong delete token/);
+  assert.equal(location.pathname, '/twice0002', 'the report is still shared');
+  assert.equal(button('Delete report'), undefined);
+});
+
+test('a report shared from the browser can be deleted there, also after comparing', async () => {
+  const reports = { older0001: fixture('lab-before.txt') };
+  fakeApi(reports);
+  open(fixture('lab-after.txt'));
+  button('Share link').click();
+  await settle();
+  assert.equal(location.pathname, '/uploaded1');
+  assert.ok(button('Delete report'));
+
+  page.paste(link('older0001'));
+  await settle();
+  assert.equal(button('Delete report'), undefined);
+  page.key('7');
+  assert.equal(app.byClass('sides').length, 0);
+  page.paste(link('uploaded1'));
+  await settle();
+  assert.equal(button('Delete report'), undefined, 'not while two reports are open');
+  page.key('1');
+  assert.equal(location.pathname, '/uploaded1', 'the newer report became the current one');
+  assert.ok(button('Delete report'));
+});
+
+test('spike dots sit on the curve and gap labels keep their distance', () => {
+  const bucket = (time, spike) => `${time}   16.70     ${spike ? '60.0' : '20.0'}        5   0       ${spike ? 1 : 0}`;
+  const visits = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, '0')}:00:00`);
+  open(['Hotspot report, 2026-12-21 23:00:20', 'Measuring for 23 h 0 min. 1 players.', 'Spikes, newest first:', '23:00:05  60 ms, 5 players', '03:00:05  60 ms, 5 players', '', 'Timeline (10 s buckets, oldest first):', 'time      avg ms   max ms  players  gc  spikes', ...visits.map((t) => bucket(t, t < '04' && t > '03' || t > '23'))].join('\n'));
+  const curve = app.byClass('tl-max')[0].getAttribute('d');
+  const dots = app.byClass('tl-spike');
+  assert.equal(dots.length, 2);
+  for (const dot of dots) assert.ok(curve.includes(`${dot.getAttribute('cx')} ${dot.getAttribute('cy')}`), `dot at ${dot.getAttribute('cx')}`);
+  const xs = app.all((n) => n.tagName === 'text' && / gap$/.test(n.textContent)).map((n) => Number(n.getAttribute('x')));
+  assert.ok(xs.length > 3, `${xs.length} labels`);
+  assert.ok(xs.every((x, i) => i === 0 || x - xs[i - 1] >= 64), xs.join(' '));
 });

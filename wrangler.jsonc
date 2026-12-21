@@ -7,7 +7,7 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/*", "!/lib/*", "!/*.css", "!/*.js", "!/*.png"]
+    "run_worker_first": ["/*", "!/lib/*", "!/*.css", "!/*.js", "!/*.png", "!/*.svg"]
   },
   "observability": {
     "enabled": true,
@@ -23,6 +23,13 @@
     {
       "binding": "REPORTS",
       "id": "ab88deba75834534b001ea6c91f2be6d"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "UPLOAD_LIMITER",
+      "namespace_id": "8787",
+      "simple": { "limit": 10, "period": 60 }
     }
   ],
   "routes": [

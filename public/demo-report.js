@@ -1,5 +1,5 @@
-// Realistic Hotspot report built from real Hotspot/HotspotLab outputs
-// (test server 15.0.0-public-beta-1 + LabAPI 2.0.0 + Linux /proc thread sample).
+// Put together from real Hotspot and HotspotLab output (test server 15.0.0-public-beta-1,
+// LabAPI 2.0.0, thread list from Linux). The timeline is made up to show players joining.
 
 export const DEMO_REPORT_TEXT = `Hotspot report, 2026-12-20 20:40:12
 Game 15.0.0-public-beta-1-0b66881b, LabAPI 2.0.0

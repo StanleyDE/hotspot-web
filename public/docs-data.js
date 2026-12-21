@@ -30,7 +30,7 @@ export const DOCS_PAGES = [
         afterParagraphs: [
           'That places Hotspot.dll in plugins/global and 0Harmony.dll in dependencies/global. If you already have 0Harmony.dll 2.4.3 or newer there, keep yours. Restart the server and look for:',
         ],
-        afterCode: "Successfully enabled 'Hotspot', Version: 1.2.1",
+        afterCode: "Successfully enabled 'Hotspot', Version: ...",
       },
       {
         heading: 'Permissions',
@@ -64,8 +64,8 @@ export const DOCS_PAGES = [
             ['hotspot deep off', 'Stop deep timing'],
             ['hotspot network [s]', 'Record outgoing Mirror traffic per message type for s seconds (default 30), or show the last capture'],
             ['hotspot trace [s]', 'Record every timed call for s seconds (default 10) into a file for ui.perfetto.dev or speedscope.app'],
-            ['hotspot report', 'Write a full report-*.txt file in the Hotspot config folder on a background thread'],
-            ['hotspot share', 'Upload a report to this viewer and log a link; only runs when you ask'],
+            ['hotspot report', 'Write a full report-*.txt file in the Hotspot config folder on a background thread. After 1.3.0 it includes the last network capture'],
+            ['hotspot share', 'Upload a report to this viewer and log a link; only runs when you ask. After 1.3.0 it also logs a second link for deleting the report'],
             ['hotspot reset', 'Reset counters to zero; run this right before testing a specific action'],
           ],
         },
@@ -125,6 +125,13 @@ export const DOCS_PAGES = [
         paragraphs: [
           'Open one report, go to Compare and drop the second one there, or paste its text or share link. The older report counts as before. All rates are per second, so the runs do not have to be equally long, but player count and round phase should be similar.',
           'A report lists its 50 heaviest methods. When a method is missing from a full list it is marked "not listed" instead of new or gone.',
+        ],
+      },
+      {
+        heading: 'Shared reports',
+        paragraphs: [
+          'A shared report can be read by anyone who has the link. It expires after 30 days and search engines are told not to list it.',
+          'To take it down earlier, press Delete report in the browser you shared it from, or open the delete link that hotspot share writes to the server console. Reports shared before delete links existed can only expire.',
         ],
       },
       {
