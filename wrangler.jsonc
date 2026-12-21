@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hotspot-web",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-20",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "REPORT_TTL_SECONDS": "2592000",
+    "MAX_REPORT_BYTES": "524288"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "REPORTS",
+      "id": "ab88deba75834534b001ea6c91f2be6d"
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "hotspot.enzoku.com",
+      "custom_domain": true
+    }
+  ]
+}
