@@ -1,40 +1,59 @@
 # hotspot-web
 
-Web viewer, report-sharing Worker, and documentation for [Hotspot](https://github.com/StanleyDE/Hotspot) (`hotspot.enzoku.com`).
+The web viewer behind [hotspot.enzoku.com](https://hotspot.enzoku.com), built for [Hotspot](https://github.com/StanleyDE/Hotspot) reports from SCP: Secret Laboratory servers.
 
-## Local development
+## What it does
 
-Requires Node 20+ (zero npm dependencies):
+Drop a `report-*.txt` file onto the page or paste output straight from the Remote Admin or server console (`hotspot`, `hotspot top`, `hotspot spikes`, `hotspot network`). Everything is parsed in the browser. Nothing is uploaded unless you click **Share link** or run `hotspot share` on the server.
+
+- **Timeline & spikes.** Reports from Hotspot 1.3.0+ include 10-second frame-time and player buckets, shown as a continuous chart with idle gaps, GC markers and clickable spikes. Older reports without a timeline show the spike bar chart instead.
+- **Per-plugin breakdown.** Groups event handlers, coroutines, Harmony patches and Unity components by plugin, with search, sorting (`ms/s`, `max ms`, `KB/s`, `calls`, `errors`) and copyable bug-report snippets.
+- **Before / after compare.** Open a second report in the Compare tab to see what got faster or slower between two rounds or plugin versions.
+- **Shareable links.** Clicking **Share link** (or running `hotspot share` in-game) posts the plain report text to `/api/reports` and returns a short URL that expires after 30 days. The active tab, selected plugin and opened spike stay in the URL hash so you can link straight to a specific hitch.
+
+## Running it locally
+
+Needs Node 20 or newer. There are no npm dependencies to install.
 
 ```bash
 npm run dev
 ```
 
-Opens at `http://127.0.0.1:8787`. Local development runs the exact Cloudflare Worker handler (`src/worker.js`) with an in-memory store fallback when KV is not bound.
+This starts a local server on `http://127.0.0.1:8787` using the same handler as the Cloudflare Worker, backed by an in-memory store instead of KV.
 
-## Tests and asset budget
+To run the test suite and check the gzipped bundle size:
 
 ```bash
 npm test
 npm run size
 ```
 
-## Architecture
+## Self-hosting on Cloudflare Workers
 
-- `public/index.html`, `public/styles.css`, `public/app.js`, `public/chart.js`: zero-dependency SPA (`/`, `/docs`, `/docs/:slug`, `/:id`). Parses `report-*.txt`, Remote Admin snippets, and `schema: 1` JSON locally in the browser without uploading unless the user clicks **Share link**. The view is kept in the URL hash (`#tab=breakdown&plugin=Name`).
-- `public/lib/parser.js`: shared report parser and Discord summary builder used by both the browser UI and the Worker validator.
-- `public/lib/analysis.js`: everything computed from a parsed report (plugin tree, spike timeline, comparison, bug report snippets). No DOM.
-- `public/lib/dom.js`: the only place that creates elements. Text always becomes a text node.
-- `public/demo-report.js`, `public/demo-compare.js`: built-in demos, loaded on demand. The compare demo is two unedited reports from a test server, also used as test fixtures.
-- `public/docs-data.js`: structured documentation pages for `/docs`. Add an entry to `DOCS_PAGES` to add a new page.
-- `src/worker.js` + `wrangler.jsonc`: Cloudflare Worker serving static assets plus `POST /api/reports` and `GET /api/reports/:id` with size cap (512 KB), rate limit, TTL (30 days), and strict CSP headers.
+If you want your own instance for `share_url` in Hotspot's `config.yml`:
 
-## Deploying to Cloudflare Workers
+1. Create a KV namespace:
+   ```bash
+   npx wrangler kv namespace create REPORTS
+   ```
+2. Put the namespace ID and your domain into `wrangler.jsonc`.
+3. Deploy:
+   ```bash
+   npx wrangler deploy
+   ```
 
-1. Create a KV namespace: `npx wrangler kv namespace create REPORTS`
-2. Put your namespace ID and custom route into `wrangler.jsonc`.
-3. Deploy: `npx wrangler deploy`
+The Worker caps uploads at 512 KB, rate-limits per IP and expires stored reports after 30 days.
+
+## Files
+
+- `public/`: the static frontend (`index.html`, `styles.css`, `app.js`, `chart.js`) plus the shared parser and analysis helpers in `public/lib/`.
+- `public/demo-report.js`, `public/demo-compare.js`: sample reports from a real test server for the built-in demos.
+- `public/docs-data.js`: the `/docs` pages.
+- `src/worker.js`: Cloudflare Worker for `/api/reports` (POST/GET), validation and response headers.
+- `tests/`: parser, analysis, UI, XSS and Worker tests (`node:test`).
 
 ## License
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`). Free for personal, hobby, and non-commercial use (including self-hosting for your own community server). Commercial use and reselling are not permitted without separate written permission.
+[PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`).
+
+You are free to read the code, modify it and host it for personal use or your own community server. Commercial use and reselling are not allowed without written permission.
