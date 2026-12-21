@@ -138,7 +138,13 @@ export function installDom(url) {
   const go = (_, __, path) => {
     location.href = new URL(path, location.href).href;
   };
+  const storage = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
+  });
   globalThis.window = {
+    confirm: () => true,
     location,
     history: { pushState: go, replaceState: go },
     addEventListener: (type, fn) => (listeners[type] ??= []).push(fn),

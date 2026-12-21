@@ -11,7 +11,7 @@ Drop a `report-*.txt` file onto the page or paste output straight from the Remot
 - **Timeline & spikes.** Reports from Hotspot 1.3.0+ include 10-second frame-time and player buckets, shown as a continuous chart with idle gaps, GC markers and clickable spikes. Older reports without a timeline show the spike bar chart instead.
 - **Per-plugin breakdown.** Groups event handlers, coroutines, Harmony patches and Unity components by plugin, with search, sorting (`ms/s`, `max ms`, `KB/s`, `calls`, `errors`) and copyable bug-report snippets.
 - **Before / after compare.** Open a second report in the Compare tab to see what got faster or slower between two rounds or plugin versions.
-- **Shareable links.** Clicking **Share link** (or running `hotspot share` in-game) posts the plain report text to `/api/reports` and returns a short URL that expires after 30 days. The active tab, selected plugin and opened spike stay in the URL hash so you can link straight to a specific hitch.
+- **Shareable links.** Clicking **Share link** (or running `hotspot share` in-game) posts the plain report text to `/api/reports` and returns a short URL that expires after 30 days. The browser you shared from shows a **Delete report** button. Hotspot versions after 1.3.0 also log a link for deleting it. Shared reports are marked `noindex`. The active tab, selected plugin and opened spike stay in the URL hash so you can link straight to a specific hitch.
 
 ![Before and after report comparison](docs/compare.png)
 
@@ -46,14 +46,15 @@ If you want your own instance for `share_url` in Hotspot's `config.yml`:
    npx wrangler deploy
    ```
 
-The Worker caps uploads at 512 KB, rate-limits per IP and expires stored reports after 30 days.
+The Worker caps uploads at 512 KB and expires stored reports after 30 days. Each IP (each /64 for IPv6) gets 10 uploads a minute through the `UPLOAD_LIMITER` binding, which Cloudflare counts per location, and 20 in 10 minutes per Worker instance. The binding needs Wrangler 4.36 or newer; change its `namespace_id` if another Worker on your account already uses it.
 
 ## Files
 
 - `public/`: the static frontend (`index.html`, `styles.css`, `app.js`, `chart.js`) plus the shared parser and analysis helpers in `public/lib/`.
-- `public/demo-report.js`, `public/demo-compare.js`: sample reports from a real test server for the built-in demos.
+- `public/demo-report.js`: the demo report, put together from real test server output with a made-up player timeline.
+- `public/demo-compare.js`: two unedited reports from the same test server for the compare demo.
 - `public/docs-data.js`: the `/docs` pages.
-- `src/worker.js`: Cloudflare Worker for `/api/reports` (POST/GET), validation and response headers.
+- `src/worker.js`: Cloudflare Worker for `/api/reports` (POST/GET/DELETE), validation and response headers.
 - `tests/`: parser, analysis, UI, XSS and Worker tests (`node:test`).
 
 ## License
