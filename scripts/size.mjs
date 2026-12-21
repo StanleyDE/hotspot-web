@@ -46,11 +46,11 @@ for (const file of files) {
   const assetUrlRegex = /(?:src|href)=["'](https?:\/\/[^"']+)["']|@import\s+["'](https?:\/\/[^"']+)["']|url\(\s*["']?(https?:\/\/[^"')]+)["']?\s*\)/gi;
   for (const match of text.matchAll(assetUrlRegex)) {
     const url = match[1] || match[2] || match[3];
-    // Allow plain outbound <a> links to GitHub, disallow external stylesheets/scripts/fonts/images
-    const isGitHubLink = /<a\b[^>]*href=["']https:\/\/github\.com\/StanleyDE\/Hotspot["']/i.test(
+    // Allow plain outbound <a> links to GitHub and enzoku.com, disallow external stylesheets/scripts/fonts/images
+    const isOutboundLink = /<a\b[^>]*href=["']https:\/\/(?:github\.com\/StanleyDE\/Hotspot|enzoku\.com)["']/i.test(
       text.slice(Math.max(0, match.index - 40), match.index + match[0].length + 40)
     );
-    if (!isGitHubLink) {
+    if (!isOutboundLink) {
       externalRefs.push({ rel, url });
     }
   }
