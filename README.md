@@ -2,6 +2,8 @@
 
 The web viewer behind [hotspot.enzoku.com](https://hotspot.enzoku.com), built for [Hotspot](https://github.com/StanleyDE/Hotspot) reports from SCP: Secret Laboratory servers.
 
+![Hotspot report viewer with frame-time timeline and per-plugin breakdown](docs/viewer.png)
+
 ## What it does
 
 Drop a `report-*.txt` file onto the page or paste output straight from the Remote Admin or server console (`hotspot`, `hotspot top`, `hotspot spikes`, `hotspot network`). Everything is parsed in the browser. Nothing is uploaded unless you click **Share link** or run `hotspot share` on the server.
@@ -10,6 +12,8 @@ Drop a `report-*.txt` file onto the page or paste output straight from the Remot
 - **Per-plugin breakdown.** Groups event handlers, coroutines, Harmony patches and Unity components by plugin, with search, sorting (`ms/s`, `max ms`, `KB/s`, `calls`, `errors`) and copyable bug-report snippets.
 - **Before / after compare.** Open a second report in the Compare tab to see what got faster or slower between two rounds or plugin versions.
 - **Shareable links.** Clicking **Share link** (or running `hotspot share` in-game) posts the plain report text to `/api/reports` and returns a short URL that expires after 30 days. The active tab, selected plugin and opened spike stay in the URL hash so you can link straight to a specific hitch.
+
+![Before and after report comparison](docs/compare.png)
 
 ## Running it locally
 
