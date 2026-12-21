@@ -214,6 +214,160 @@ async function handleGetReport(id, env) {
   );
 }
 
+const VERDICT_META = {
+  smooth: { label: 'Running smoothly', color: '#3fb950' },
+  stuttering: { label: 'Stuttering', color: '#ffb347' },
+  lagging: { label: 'Lagging', color: '#ff5a4e' },
+};
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function cleanMetaText(value, maxLen = 240) {
+  const singleLine = String(value).replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function buildReportMeta(report, pageUrl) {
+  const verdictInfo = VERDICT_META[report.verdictLevel] || {
+    label: 'Hotspot report',
+    color: '#ff5a4e',
+  };
+  const s = report.summary || {};
+
+  const titleParts = [verdictInfo.label];
+  if (s.tps !== null && s.tps !== undefined && Number.isFinite(s.tps)) {
+    const tpsText = s.targetFrameRate
+      ? `${s.tps.toFixed(1)}/${s.targetFrameRate} TPS`
+      : `${s.tps.toFixed(1)} TPS`;
+    titleParts.push(tpsText);
+  }
+  if (s.players !== null && s.players !== undefined && Number.isFinite(s.players)) {
+    titleParts.push(`${s.players} ${s.players === 1 ? 'player' : 'players'}`);
+  }
+  const title = cleanMetaText(titleParts.join(' · '), 120);
+
+  const descParts = [];
+  if (Array.isArray(report.spikes) && report.spikes.length > 0) {
+    const worst = [...report.spikes].sort((a, b) => b.frameMs - a.frameMs)[0];
+    const culprit = worst.top && worst.top[0] && worst.top[0].owner ? ` (${worst.top[0].owner})` : '';
+    descParts.push(`Worst spike ${Math.round(worst.frameMs)} ms${culprit}`);
+  } else if (s.worstMs !== null && s.worstMs !== undefined && Number.isFinite(s.worstMs)) {
+    descParts.push(`Worst frame ${Math.round(s.worstMs)} ms`);
+  }
+
+  if (Array.isArray(report.plugins) && report.plugins.length > 0) {
+    const topPlugins = report.plugins
+      .slice(0, 3)
+      .map((p) => `${p.name} ${p.msPerSec.toFixed(1)} ms/s`)
+      .join(', ');
+    descParts.push(`Top: ${topPlugins}`);
+  }
+
+  if (descParts.length === 0) {
+    descParts.push(
+      s.durationText
+        ? `Measured over ${s.durationText}.`
+        : 'Shared Hotspot performance report for an SCP: Secret Laboratory server.'
+    );
+  }
+
+  return {
+    title,
+    description: cleanMetaText(descParts.join(' · '), 240),
+    themeColor: verdictInfo.color,
+    url: pageUrl,
+  };
+}
+
+function rewriteReportHtml(html, meta) {
+  const title = escapeHtml(meta.title);
+  const description = escapeHtml(meta.description);
+  const themeColor = escapeHtml(meta.themeColor);
+  const url = escapeHtml(meta.url);
+
+  return html
+    .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
+    .replace(
+      /<meta\s+name=["']theme-color["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta name="theme-color" content="${themeColor}">`
+    )
+    .replace(
+      /<meta\s+name=["']description["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta name="description" content="${description}">`
+    )
+    .replace(
+      /<meta\s+property=["']og:title["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta property="og:title" content="${title}">`
+    )
+    .replace(
+      /<meta\s+property=["']og:description["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta property="og:description" content="${description}">`
+    )
+    .replace(
+      /<meta\s+property=["']og:url["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta property="og:url" content="${url}">`
+    )
+    .replace(
+      /<meta\s+name=["']twitter:title["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta name="twitter:title" content="${title}">`
+    )
+    .replace(
+      /<meta\s+name=["']twitter:description["']\s+content=["'][^"']*["']\s*\/?>/i,
+      () => `<meta name="twitter:description" content="${description}">`
+    );
+}
+
+async function handleReportPage(request, env, url, id) {
+  const record = await storeGet(env, id);
+  if (!record || typeof record.raw !== 'string') {
+    const fallback = await env.ASSETS.fetch(request);
+    return applySecurityHeaders(fallback);
+  }
+
+  let parsed;
+  try {
+    parsed = parseReport(record.raw);
+  } catch {
+    const fallback = await env.ASSETS.fetch(request);
+    return applySecurityHeaders(fallback);
+  }
+
+  const indexReq = new Request(new URL('/', url.origin), {
+    method: 'GET',
+    headers: { Accept: 'text/html' },
+  });
+  const assetResponse = await env.ASSETS.fetch(indexReq);
+  if (!assetResponse.ok) {
+    return applySecurityHeaders(assetResponse);
+  }
+
+  const html = await assetResponse.text();
+  const meta = buildReportMeta(parsed, `${url.origin}/${id}`);
+  const rewritten = rewriteReportHtml(html, meta);
+
+  const headers = new Headers(assetResponse.headers);
+  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Cache-Control', 'no-store');
+  headers.delete('Content-Length');
+  headers.delete('ETag');
+  for (const [k, v] of Object.entries(BASE_SECURITY_HEADERS)) {
+    headers.set(k, v);
+  }
+
+  return new Response(rewritten, {
+    status: 200,
+    headers,
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -243,6 +397,18 @@ export default {
     }
 
     if (env && env.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      if (
+        request.method === 'GET' &&
+        pathname.length > 1 &&
+        pathname.indexOf('/', 1) === -1 &&
+        !pathname.includes('.')
+      ) {
+        const id = pathname.slice(1);
+        if (id !== 'docs' && ID_REGEX.test(id)) {
+          return handleReportPage(request, env, url, id);
+        }
+      }
+
       const assetResponse = await env.ASSETS.fetch(request);
       return applySecurityHeaders(assetResponse);
     }

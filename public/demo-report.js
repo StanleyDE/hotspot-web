@@ -69,6 +69,25 @@ Spikes, newest first:
     126.4 ms more than a normal frame that Hotspot didn't see (game, physics, network, patches, Unity components)
     live: 820 networked objects, 0 ragdolls, 385 pickups, 10 toys, 34 coroutines
 
+Timeline (10 s buckets, oldest first):
+time      avg ms   max ms  players  gc  spikes
+20:37:30   16.71     19.4       18   1       0
+20:37:40   16.74     20.8       19   0       0
+20:37:50   16.78     21.2       20   1       0
+20:38:00   16.82     22.6       21   0       0
+20:38:10   17.42    144.0       22   2       1
+20:38:20   16.86     21.9       22   1       0
+20:38:30   16.88     20.5       23   0       0
+20:38:40   16.91     22.1       24   1       0
+20:38:50   16.94     23.4       24   1       0
+20:39:00   16.96     21.8       24   0       0
+20:39:10   16.99     22.7       24   1       0
+20:39:20   17.28     85.0       24   2       1
+20:39:30   16.95     21.6       24   0       0
+20:39:40   17.31     90.0       24   0       1
+20:39:50   16.97     22.4       24   1       0
+20:40:00   17.35     98.0       24   0       1
+
 Objects and coroutines:
 Right now, change since the round started in brackets:
      843 (+23)    networked objects
