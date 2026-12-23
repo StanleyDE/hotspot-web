@@ -394,3 +394,22 @@ test('spike dots sit on the curve and gap labels keep their distance', () => {
   assert.ok(xs.length > 3, `${xs.length} labels`);
   assert.ok(xs.every((x, i) => i === 0 || x - xs[i - 1] >= 64), xs.join(' '));
 });
+
+test('a spike spread over several calls is not put down to unseen time', () => {
+  open(`Hotspot report, 2026-12-23 20:40:12
+
+Tick rate 58.9 of 60 (3600 frames in the last minute)
+
+Spikes, newest first:
+20:40:05  100 ms, 24 players
+    25.0 ms  A  A.One
+    24.0 ms  B  B.Two
+    34.3 ms more than a normal frame that Hotspot didn't see (game)
+20:39:05  100 ms, 24 players
+    50.0 ms  A  A.One
+    33.3 ms more than a normal frame that Hotspot didn't see (game)`);
+  button('Spikes2').click();
+  const [spread, blamed] = app.byClass('spike-row').map((n) => n.textContent);
+  assert.match(spread, /no single call stands out/);
+  assert.match(blamed, /A\.One/);
+});

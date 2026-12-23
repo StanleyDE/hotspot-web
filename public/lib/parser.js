@@ -190,6 +190,11 @@ function finalizeReport(report) {
       .sort((a, b) => b.msPerSec - a.msPerSec);
   }
 
+  // Up to 1.4.0 a report written in idle mode names idle's tick rate, usually 1, as the target. The
+  // frames in it ran at the normal rate, which that report doesn't say.
+  const { tps, targetFrameRate } = report.summary;
+  if (tps !== null && targetFrameRate > 0 && tps > targetFrameRate * 2) report.summary.targetFrameRate = null;
+
   // Derive verdict level
   if (report.verdict) {
     report.verdictLevel = classifyVerdict(report.verdict);

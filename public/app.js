@@ -3,6 +3,8 @@ import {
   buildTree,
   filterTree,
   spikeParts,
+  spikeCulprit,
+  noCulprit,
   spikesWith,
   spikesPerMinute,
   mattersIn,
@@ -1000,7 +1002,7 @@ function spikesResults() {
       const key = `s:${index}`;
       const open = view.spike === index;
       const parts = spikeParts(spike);
-      const lead = spike.top[0] && spike.top[0].ms >= Math.max(1, parts.unseen) ? spike.top[0] : null;
+      const lead = spikeCulprit(spike);
       const flip = () => {
         view.spike = open ? null : index;
         render();
@@ -1020,7 +1022,7 @@ function spikesResults() {
             { className: 'stack', role: 'img', 'aria-label': `${fmt(parts.timed, 1)} ms timed, ${fmt(parts.unseen, 1)} ms not seen` },
             ['normal', 'timed', 'unseen'].map((name) => (parts[name] > 0 ? el('i', { className: `key-${name}`, 'width%': (parts[name] / scale) * 100 }) : null))
           ),
-          el('span', { className: 'lead' }, lead ? caller(lead) : el('span', { className: 'soft' }, "mostly time Hotspot didn't see"), spike.gc ? badge('GC', 'gc', 'A garbage collection ran in this frame') : null),
+          el('span', { className: 'lead' }, lead ? caller(lead) : el('span', { className: 'soft' }, noCulprit(spike)), spike.gc ? badge('GC', 'gc', 'A garbage collection ran in this frame') : null),
           el('span', { className: 'tools' }, act('Copy', () => copyText(spikeSnippet(report, spike, linkTo({ tab: 'spikes', spike: index })), 'Copied for a bug report'), { title: COPY_TITLE }))
         ),
         open ? spikeBody(spike, parts) : null
