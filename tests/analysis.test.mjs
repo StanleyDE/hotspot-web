@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { parseReport, parseTextReport } from '../public/lib/parser.js';
-import { buildTree, filterTree, buildTimeline, layoutBuckets, spikeCulprit, clockAt, spikeParts, diffReports, delta, kindOf, verdictOverstates, methodSnippet, spikeSnippet, TOP_LIMIT } from '../public/lib/analysis.js';
+import { buildTree, filterTree, buildTimeline, layoutBuckets, spikeCulprit, noCulprit, clockAt, spikeParts, diffReports, delta, kindOf, verdictOverstates, methodSnippet, spikeSnippet, TOP_LIMIT } from '../public/lib/analysis.js';
 import { DEMO_REPORT_TEXT } from '../public/demo-report.js';
 import { DEMO_BEFORE_TEXT, DEMO_AFTER_TEXT } from '../public/demo-compare.js';
 
@@ -316,4 +316,23 @@ test('a spike is blamed on a call only if that call filled most of it', () => {
   assert.equal(spikeCulprit(spike(3559, 0.6)), null);
   assert.equal(spikeCulprit(spike(12, 0.1)), null);
   assert.equal(spikeCulprit({ frameMs: 98, budgetMs: 16.7, top: [] }), null);
+});
+
+test('a spike without a culprit says why, like the plugin does', () => {
+  const spike = (frameMs, ...ms) => ({ frameMs, budgetMs: 16.7, measuredMs: ms.reduce((a, b) => a + b, 0), top: ms.map((t) => ({ ms: t, owner: 'A', what: 'A.B' })) });
+  assert.equal(noCulprit(spike(100)), 'nothing Hotspot times ran in it');
+  assert.equal(noCulprit(spike(100, 25, 24)), 'no single call stands out');
+  assert.equal(noCulprit(spike(3559, 0.6)), "mostly things Hotspot doesn't time");
+  assert.equal(noCulprit(spike(17, 0.1)), 'barely longer than a normal frame');
+});
+
+test('a report written in idle mode does not take the idle tick rate for a normal frame', () => {
+  const report = parseReport(`Tick rate 58.9 of 1 (3600 frames in the last minute)
+Spikes, newest first:
+20:40:05  500 ms, 1 players
+    60.0 ms  A  A.B
+    423.3 ms more than a normal frame that Hotspot didn't see (game)`);
+  assert.equal(report.summary.targetFrameRate, null);
+  assert.equal(spikeCulprit(report.spikes[0]), null);
+  assert.equal(noCulprit(report.spikes[0]), "mostly things Hotspot doesn't time");
 });

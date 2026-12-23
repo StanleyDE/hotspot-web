@@ -49,8 +49,19 @@ export const mattersIn = (ms, frameMs) => ms >= Math.max(1, frameMs * 0.1);
 export function spikeCulprit(spike) {
   const lead = spike.top[0];
   if (!lead || !(lead.ms > 0)) return null;
-  const excess = Math.max(spike.frameMs - (spike.budgetMs || 0), spike.frameMs * 0.2);
-  return lead.ms * 2 >= Math.max(excess, spike.measuredMs || 0) ? lead : null;
+  return lead.ms * 2 >= Math.max(excessMs(spike), spike.measuredMs || 0) ? lead : null;
+}
+
+const excessMs = (spike) => Math.max(spike.frameMs - (spike.budgetMs || 0), spike.frameMs * 0.2);
+
+// Why a spike has no culprit, in the plugin's words (NoCulprit in Report.cs).
+export function noCulprit(spike) {
+  const excess = excessMs(spike);
+  const measured = spike.measuredMs || 0;
+  if (spike.top.length === 0) return 'nothing Hotspot times ran in it';
+  if (measured * 2 >= excess) return 'no single call stands out';
+  const unseen = Math.max(0, spike.frameMs - measured - (spike.budgetMs || 0));
+  return unseen * 2 > excess ? "mostly things Hotspot doesn't time" : 'barely longer than a normal frame';
 }
 
 export function spikesWith(report, owner, what) {
