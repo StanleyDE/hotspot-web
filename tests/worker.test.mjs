@@ -221,7 +221,7 @@ Frame time avg 16.67 ms, p95 17.10 ms, p99 18.20 ms, worst ever 22 ms
 Spikes over the threshold: 0
 
 Main thread time per second, by plugin:
-     4.20 ms/s  Sunrise
+     4.20 ms/s  SupplyDrop
      1.50 ms/s  SCP:SL
 `;
 
@@ -236,12 +236,12 @@ Frame time avg 20.75 ms, p95 25.00 ms, p99 42.00 ms, worst ever 210 ms
 Spikes over the threshold: 2
 
 Main thread time per second, by plugin:
-    42.30 ms/s  ScpBots
-     6.20 ms/s  Sunrise
+    42.30 ms/s  GuardPatrol
+     6.20 ms/s  SupplyDrop
 
 Spikes, newest first:
 15:04:55  210 ms, 32 players
-    185.0 ms  ScpBots  BotBrain.Tick
+    185.0 ms  GuardPatrol  PatrolRoute.Tick
 `;
 
   const cases = [
@@ -249,7 +249,7 @@ Spikes, newest first:
       name: 'smooth',
       body: smoothText,
       title: 'Running smoothly · 60.0/60 TPS · 18 players',
-      desc: 'Worst frame 22 ms · Top: Sunrise 4.2 ms/s, SCP:SL 1.5 ms/s',
+      desc: 'Worst frame 22 ms · Top: SupplyDrop 4.2 ms/s, SCP:SL 1.5 ms/s',
       color: '#3fb950',
     },
     {
@@ -263,7 +263,7 @@ Spikes, newest first:
       name: 'lagging',
       body: laggingText,
       title: 'Lagging · 48.2/60 TPS · 32 players',
-      desc: 'Worst spike 210 ms (ScpBots) · Top: ScpBots 42.3 ms/s, Sunrise 6.2 ms/s',
+      desc: 'Worst spike 210 ms (GuardPatrol) · Top: GuardPatrol 42.3 ms/s, SupplyDrop 6.2 ms/s',
       color: '#ff5a4e',
     },
   ];
