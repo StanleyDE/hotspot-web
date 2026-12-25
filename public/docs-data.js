@@ -10,7 +10,7 @@ export const DOCS_PAGES = [
       {
         heading: 'What it measures',
         paragraphs: [
-          'Hotspot times every LabAPI event handler and MEC coroutine, attributes each one to its owning plugin, and keeps the slowest recent frames together with what ran inside them. On demand it also times Harmony patches and Unity component Update methods, records outgoing Mirror network traffic, and writes Perfetto/speedscope traces.',
+          'Hotspot times every LabAPI event handler and MEC coroutine, attributes each one to its owning plugin, and keeps the latest slow frames together with what ran inside them. On demand it also times Harmony patches and Unity component Update methods, records outgoing Mirror network traffic, and writes Perfetto/speedscope traces.',
           'This viewer reads reports in your browser. Opening a report-*.txt file or pasting console output uploads nothing unless you press Share link.',
         ],
       },
@@ -62,7 +62,7 @@ export const DOCS_PAGES = [
             ['hotspot deep patches', 'Also time every Harmony patch method (adds a short pause while patching)'],
             ['hotspot deep components [name]', 'Also time Update, LateUpdate and FixedUpdate on plugin and dependency components'],
             ['hotspot deep off', 'Stop deep timing'],
-            ['hotspot network [s]', 'Record outgoing Mirror traffic per message type for s seconds (default 30), or show the last capture'],
+            ['hotspot network [s]', 'Record outgoing Mirror traffic per message type for s seconds (default 30), or show the last capture. Since 1.6.0 the table shows up by itself when the recording ends'],
             ['hotspot trace [s]', 'Record every timed call for s seconds (default 10) into a file for ui.perfetto.dev or speedscope.app'],
             ['hotspot report', 'Write a full report-*.txt file in the Hotspot config folder on a background thread. After 1.3.0 it includes the last network capture'],
             ['hotspot share', 'Upload a report to this viewer and log a link; only runs when you ask. After 1.3.0 it also logs a second link for deleting the report'],
@@ -131,7 +131,7 @@ export const DOCS_PAGES = [
         heading: 'Shared reports',
         paragraphs: [
           'A shared report can be read by anyone who has the link. It expires after 30 days and search engines are told not to list it.',
-          'To take it down earlier, press Delete report in the browser you shared it from, or open the delete link that hotspot share writes to the server console. Reports shared before delete links existed can only expire.',
+          'To take it down earlier, press Delete report in the browser you shared it from, or open the delete link that hotspot share writes to the server console (since 1.6.0 also to whoever ran it in Remote Admin). Reports shared before delete links existed can only expire.',
         ],
       },
       {
@@ -180,7 +180,7 @@ export const DOCS_PAGES = [
             ['spike_threshold_ms', '50', 'Frames longer than this are recorded as spikes'],
             ['spike_history', '50', 'How many recent spikes to keep'],
             ['log_spikes', 'true', 'Log one console warning per spike, at most every 10 seconds'],
-            ['freeze_seconds', '3', 'Write a freeze-*.txt file when no frame finishes for this long (0 disables)'],
+            ['freeze_seconds', '3', 'Write a freeze-*.txt file when no frame finishes for this long (0 disables). Since 1.6.0 also while the server is empty and idles, after at least 10 seconds'],
             ['report_on_round_end', 'false', 'Write a report-*.txt at the end of every round'],
             ['share_url', 'https://hotspot.enzoku.com', 'Where hotspot share uploads reports; leave it empty to turn sharing off'],
           ],
