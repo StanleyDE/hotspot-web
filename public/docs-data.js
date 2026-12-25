@@ -10,7 +10,7 @@ export const DOCS_PAGES = [
       {
         heading: 'What it measures',
         paragraphs: [
-          'Hotspot times every LabAPI event handler and MEC coroutine, attributes each one to its owning plugin, and keeps the latest slow frames together with what ran inside them. On demand it also times Harmony patches and Unity component Update methods, records outgoing Mirror network traffic, and writes Perfetto/speedscope traces.',
+          'Hotspot times every LabAPI and EXILED event handler and MEC coroutine, attributes each one to its owning plugin, and keeps the latest slow frames together with what ran inside them. On demand it also times Harmony patches and Unity component Update methods, records outgoing Mirror network traffic, and writes Perfetto/speedscope traces.',
           'This viewer reads reports in your browser. Opening a report-*.txt file or pasting console output uploads nothing unless you press Share link.',
         ],
       },
@@ -18,7 +18,7 @@ export const DOCS_PAGES = [
         heading: 'Requirements',
         bullets: [
           'SCP:SL 15.0 public beta or early access with LabAPI 2.0.0',
-          'Works with or without EXILED 10.0.0-beta1',
+          'Works with or without EXILED 10.0.0-beta1. With EXILED, Hotspot goes into the LabAPI folder as well',
         ],
       },
       {
@@ -214,7 +214,7 @@ export const DOCS_PAGES = [
           'Native game code outside coroutines, Unity physics, and Mirror networking. In spikes this shows up as unmeasured frame time.',
           'Harmony transpilers, because they rewrite the target method IL directly.',
           'Predicates passed to Timing.WaitUntilTrue and Timing.WaitUntilFalse. MEC evaluates them outside the coroutine wrapper.',
-          'EXILED-native event handlers. Coroutines started by EXILED plugins are still timed.',
+          'Events that EXILED plugins define themselves. Handlers on EXILED\'s own events are timed since 1.7.0.',
           'Per-thread CPU on Windows hosts. Mono on Windows does not expose OS thread lists; Linux servers read /proc/self/task with thread names.',
         ],
       },
